@@ -16,6 +16,14 @@ A real-time local-multiplayer (2–4 players) web implementation of **Sea Salt &
 
 See [PLAN.md](./PLAN.md) for the original architecture specification.
 
+## GitHub Pages Deployment (`github-pages` branch)
+
+This branch runs **100% in the browser** — no backend server required!
+
+- **Play Right Here (`/solo`):** Instant offline play against 1–3 smart tablemates (`Maya`, `Sam`, `Leo`, `Zoe`, etc.) with Extra Salt & Extra Pepper.
+- **Host & Phone Multiplayer (`/#/host` & `/#/play/:roomCode`):** The Host browser tab runs the authoritative game engine in memory and phones connect directly via **PeerJS (WebRTC)**. Uses `HashRouter` and relative Vite asset paths (`base: './'`) so it works cleanly on any GitHub Pages subpath.
+- **Auto-Deploy:** Included `.github/workflows/deploy-pages.yml` automatically builds `client/dist` and deploys on every push to `github-pages`. In your GitHub repo go to **Settings → Pages → Build and deployment → Source** and choose **GitHub Actions**.
+
 ## Quick Start
 
 ```bash

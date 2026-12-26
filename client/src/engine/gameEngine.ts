@@ -1,0 +1,2039 @@
+import { randomHex4, randomId } from './id';
+import { BOT_PERSONAS, maybeCreateBanter } from './aiBanter';
+import { createDeck, shuffleDeck } from './deck';
+import { createShuffledEventDeck } from './events';
+import { calculateScore, countMermaids, getTargetScore } from './scoring';
+import {
+  ActionResult,
+  Card,
+  DuoKind,
+  EventCard,
+  EventId,
+  EventRuleFlags,
+  GameNotification,
+  PileId,
+  PlayerRoundSummary,
+  PrivatePlayerState,
+  PublicGameState,
+  RoomStatus,
+  RoundEndReason,
+  RoundSummary,
+  StealTarget,
+  TurnPhase,
+} from '../types';
+
+const AVATARS = [
+  { emoji: '🦀', color: '#EF4444' },
+  { emoji: '🐙', color: '#A855F7' },
+  { emoji: '🐳', color: '#0EA5E9' },
+  { emoji: '🐧', color: '#F59E0B' },
+];
+
+const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export interface InternalPlayer {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+  socketId: string | null;
+  connected: boolean;
+  isBot: boolean;
+  score: number;
+  hand: Card[];
+  playedDuos: { id: string; cards: Card[]; kind: DuoKind; isTrio?: boolean; points?: number }[];
+  isLocked: boolean;
+  lastChanceDone: boolean;
+  jellyfishRestricted: boolean;
+  personalEvent: EventCard | null;
+  coralShieldCard: Card | null;
+  lastActionNotice: string | null;
+}
+
+export interface RoomState {
+  roomCode: string;
+  joinBaseUrl: string;
+  status: RoomStatus;
+  extraSalt: boolean;
+  extraPepper: boolean;
+  eventDeck: EventCard[];
+  activeRoundEvent: EventCard | null;
+  roundNumber: number;
+  targetScore: number;
+  players: InternalPlayer[];
+  deck: Card[];
+  discardA: Card[];
+  discardB: Card[];
+  currentTurnIndex: number;
+  turnPhase: TurnPhase | null;
+  extraTurnPending: boolean;
+  pendingDrawChoices: Card[];
+  pendingCrabPile: PileId | null;
+  pendingStealTargetId: string | null;
+  pendingStealSlots: { token: string; cardId: string; slotNumber: number }[];
+  pendingLobsterChoices: Card[];
+  lastChanceCallerId: string | null;
+  lastChanceRemainingIds: string[];
+  roundSummary: RoundSummary | null;
+  winnerIds: string[];
+  notifications: GameNotification[];
+  hostSocketId: string | null;
+  createdAt: number;
+  lastActivityAt: number;
+}
+
+export function generateRoomCode(existing: Set<string>): string {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let code = '';
+    for (let i = 0; i < 4; i++) {
+      code += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+    }
+    if (!existing.has(code)) return code;
+  }
+  return randomHex4();
+}
+
+export function createRoom(roomCode: string, joinBaseUrl: string, hostSocketId: string | null): RoomState {
+  const now = Date.now();
+  return {
+    roomCode,
+    joinBaseUrl,
+    status: 'LOBBY',
+    extraSalt: false,
+    extraPepper: false,
+    eventDeck: [],
+    activeRoundEvent: null,
+    roundNumber: 0,
+    targetScore: 40,
+    players: [],
+    deck: [],
+    discardA: [],
+    discardB: [],
+    currentTurnIndex: 0,
+    turnPhase: null,
+    extraTurnPending: false,
+    pendingDrawChoices: [],
+    pendingCrabPile: null,
+    pendingStealTargetId: null,
+    pendingStealSlots: [],
+    pendingLobsterChoices: [],
+    lastChanceCallerId: null,
+    lastChanceRemainingIds: [],
+    roundSummary: null,
+    winnerIds: [],
+    notifications: [],
+    hostSocketId,
+    createdAt: now,
+    lastActivityAt: now,
+  };
+}
+
+function makeNotification(
+  room: RoomState,
+  message: string,
+  kind: GameNotification['kind'] = 'info'
+): GameNotification {
+  const note: GameNotification = {
+    id: randomId(),
+    message,
+    kind,
+    timestamp: Date.now(),
+  };
+  room.notifications.push(note);
+  if (room.notifications.length > 8) {
+    room.notifications = room.notifications.slice(-8);
+  }
+  return note;
+}
+
+function getCurrentPlayer(room: RoomState): InternalPlayer | null {
+  if (room.status !== 'PLAYING' || room.players.length === 0) return null;
+  return room.players[room.currentTurnIndex] ?? null;
+}
+
+function getPile(room: RoomState, pile: PileId): Card[] {
+  return pile === 'A' ? room.discardA : room.discardB;
+}
+
+function getTopCard(pile: Card[]): Card | null {
+  return pile.length > 0 ? pile[pile.length - 1] : null;
+}
+
+function getDuoKind(a: Card, b: Card, allowWaterRodeo = false): DuoKind | null {
+  if (a.type === 'crab' && b.type === 'crab') return 'crab';
+  if (a.type === 'boat' && b.type === 'boat') return 'boat';
+  if (a.type === 'fish' && b.type === 'fish') return 'fish';
+  if (
+    (a.type === 'shark' && b.type === 'swimmer') ||
+    (a.type === 'swimmer' && b.type === 'shark')
+  ) {
+    return 'shark_swimmer';
+  }
+  if (
+    (a.type === 'jellyfish' && b.type === 'swimmer') ||
+    (a.type === 'swimmer' && b.type === 'jellyfish')
+  ) {
+    return 'jellyfish_swimmer';
+  }
+  if (
+    (a.type === 'lobster' && b.type === 'crab') ||
+    (a.type === 'crab' && b.type === 'lobster')
+  ) {
+    return 'lobster_crab';
+  }
+  if (allowWaterRodeo && a.type === 'swimmer' && b.type === 'swimmer') {
+    return 'rodeo_swimmer';
+  }
+  if (allowWaterRodeo && a.type === 'shark' && b.type === 'shark') {
+    return 'rodeo_shark';
+  }
+  return null;
+}
+
+function playerHasEvent(room: RoomState, player: InternalPlayer, id: EventId): boolean {
+  if (!room.extraPepper) return false;
+  return room.activeRoundEvent?.id === id || player.personalEvent?.id === id;
+}
+
+function getPlayerEventFlags(room: RoomState, player: InternalPlayer): EventRuleFlags {
+  return {
+    danceOfShells: playerHasEvent(room, player, 'dance_of_shells'),
+    kraken: playerHasEvent(room, player, 'kraken'),
+    tornado: playerHasEvent(room, player, 'tornado'),
+  };
+}
+
+function getPlayerMinEndScore(room: RoomState, player: InternalPlayer): number {
+  return playerHasEvent(room, player, 'treasure_chest') ? 10 : 7;
+}
+
+function canPlayerCallStop(room: RoomState, player: InternalPlayer): boolean {
+  return !playerHasEvent(room, player, 'diodon_fish');
+}
+
+function getPlayerMermaidTarget(room: RoomState, player: InternalPlayer): number {
+  return playerHasEvent(room, player, 'dance_of_mermaids') ? 3 : 4;
+}
+
+export function getMustDiscardToPile(room: RoomState): PileId | null {
+  if (room.discardA.length === 0 && room.discardB.length > 0) return 'A';
+  if (room.discardB.length === 0 && room.discardA.length > 0) return 'B';
+  return null;
+}
+
+export function getEligibleStealTargets(room: RoomState, actorId: string): StealTarget[] {
+  return room.players
+    .filter(
+      (p) =>
+        p.id !== actorId &&
+        p.id !== room.lastChanceCallerId &&
+        p.coralShieldCard === null &&
+        p.hand.length > 0
+    )
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      cardCount: p.hand.length,
+    }));
+}
+
+export function getEligibleDuoStealTargets(room: RoomState, actorId: string): StealTarget[] {
+  return room.players
+    .filter(
+      (p) =>
+        p.id !== actorId &&
+        p.id !== room.lastChanceCallerId &&
+        p.coralShieldCard === null &&
+        p.playedDuos.length > 0
+    )
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      cardCount: p.hand.length,
+      playedDuos: p.playedDuos,
+    }));
+}
+
+export function joinOrReconnectPlayer(
+  room: RoomState,
+  opts: { playerName: string; playerId?: string | null; socketId: string | null }
+): { ok: true; player: InternalPlayer; reconnected: boolean; notification: GameNotification } | { ok: false; error: string } {
+  room.lastActivityAt = Date.now();
+  const cleanName = opts.playerName.trim().slice(0, 18);
+
+  if (opts.playerId) {
+    const existing = room.players.find((p) => p.id === opts.playerId);
+    if (existing) {
+      existing.socketId = opts.socketId;
+      existing.connected = true;
+      if (room.status === 'LOBBY' && cleanName.length > 0) {
+        existing.name = cleanName;
+      }
+      const notification = makeNotification(room, `${existing.name} reconnected.`, 'info');
+      return { ok: true, player: existing, reconnected: true, notification };
+    }
+  }
+
+  if (room.status !== 'LOBBY') {
+    return { ok: false, error: 'Game has already started in this room.' };
+  }
+  if (room.players.length >= 4) {
+    return { ok: false, error: 'This room is full (maximum 4 players).' };
+  }
+  if (!cleanName) {
+    return { ok: false, error: 'Please enter a player name.' };
+  }
+  const duplicate = room.players.some(
+    (p) => p.name.toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    return { ok: false, error: `The name "${cleanName}" is already taken.` };
+  }
+
+  const usedEmojis = new Set(room.players.map((p) => p.avatar));
+  const avatarSlot = AVATARS.find((a) => !usedEmojis.has(a.emoji)) ?? AVATARS[room.players.length % AVATARS.length];
+
+  const player: InternalPlayer = {
+    id: randomId(),
+    name: cleanName,
+    avatar: avatarSlot.emoji,
+    avatarColor: avatarSlot.color,
+    socketId: opts.socketId,
+    connected: true,
+    isBot: false,
+    score: 0,
+    hand: [],
+    playedDuos: [],
+    isLocked: false,
+    lastChanceDone: false,
+    jellyfishRestricted: false,
+    personalEvent: null,
+    coralShieldCard: null,
+    lastActionNotice: null,
+  };
+  room.players.push(player);
+  room.targetScore = getTargetScore(room.players.length);
+
+  const notification = makeNotification(room, `${player.avatar} ${player.name} joined the lobby!`, 'info');
+  return { ok: true, player, reconnected: false, notification };
+}
+
+export function addBotPlayer(
+  room: RoomState
+): {
+  ok: true;
+  player: InternalPlayer;
+  notification: GameNotification;
+  banter?: ReturnType<typeof maybeCreateBanter>[];
+} | { ok: false; error: string } {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'LOBBY') {
+    return { ok: false, error: 'Return to Lobby to add another player.' };
+  }
+  if (room.players.length >= 4) {
+    return { ok: false, error: 'Room is full (maximum 4 players).' };
+  }
+  const usedNames = new Set(room.players.map((p) => p.name.toLowerCase()));
+  const usedEmojis = new Set(room.players.map((p) => p.avatar));
+  const persona =
+    BOT_PERSONAS.find((p) => !usedNames.has(p.name.toLowerCase()) && !usedEmojis.has(p.emoji)) ??
+    BOT_PERSONAS.find((p) => !usedNames.has(p.name.toLowerCase())) ??
+    { name: `Alex ${room.players.length + 1}`, emoji: '🐬', color: '#0EA5E9', style: 'chill' as const };
+
+  const bot: InternalPlayer = {
+    id: `bot-${randomId()}`,
+    name: persona.name,
+    avatar: persona.emoji,
+    avatarColor: persona.color,
+    socketId: null,
+    connected: true,
+    isBot: true,
+    score: 0,
+    hand: [],
+    playedDuos: [],
+    isLocked: false,
+    lastChanceDone: false,
+    jellyfishRestricted: false,
+    personalEvent: null,
+    coralShieldCard: null,
+    lastActionNotice: null,
+  };
+  room.players.push(bot);
+  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  const notification = makeNotification(room, `${bot.avatar} ${bot.name} joined the table!`, 'info');
+  const greeting = maybeCreateBanter(bot, 'join', true);
+  return { ok: true, player: bot, notification, banter: greeting ? [greeting] : undefined };
+}
+
+export function removeBotPlayer(
+  room: RoomState,
+  botId: string
+): { ok: true; notification: GameNotification } | { ok: false; error: string } {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'LOBBY') {
+    return { ok: false, error: 'Return to Lobby to remove players.' };
+  }
+  const idx = room.players.findIndex((p) => p.id === botId && p.isBot);
+  if (idx === -1) {
+    return { ok: false, error: 'Player seat not found.' };
+  }
+  const [removed] = room.players.splice(idx, 1);
+  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  const notification = makeNotification(room, `${removed.avatar} ${removed.name} left the table.`, 'info');
+  return { ok: true, notification };
+}
+
+export function disconnectPlayerSocket(room: RoomState, socketId: string): InternalPlayer | null {
+  const player = room.players.find((p) => p.socketId === socketId);
+  if (!player) return null;
+  player.connected = false;
+  player.socketId = null;
+  room.lastActivityAt = Date.now();
+  return player;
+}
+
+export function startGame(room: RoomState): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'LOBBY') {
+    return { ok: false, error: 'Game has already started.' };
+  }
+  if (room.players.length < 2 || room.players.length > 4) {
+    return { ok: false, error: 'Need 2 to 4 players to start the game.' };
+  }
+  room.targetScore = getTargetScore(room.players.length);
+  room.roundNumber = 0;
+  room.winnerIds = [];
+  for (const p of room.players) {
+    p.score = 0;
+    p.lastActionNotice = null;
+  }
+  return startNextRound(room);
+}
+
+export function setRoomOptions(
+  room: RoomState,
+  options: { extraSalt?: boolean; extraPepper?: boolean }
+): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (typeof options.extraSalt === 'boolean' || typeof options.extraPepper === 'boolean') {
+    if (room.status !== 'LOBBY') {
+      return { ok: false, error: 'Start a New Game or return to Lobby to change expansions.' };
+    }
+    if (typeof options.extraSalt === 'boolean') room.extraSalt = options.extraSalt;
+    if (typeof options.extraPepper === 'boolean') room.extraPepper = options.extraPepper;
+  }
+  const tags: string[] = [];
+  if (room.extraSalt) tags.push('🧂 Extra Salt (66 cards)');
+  if (room.extraPepper) tags.push('🌶️ Extra Pepper (12 Events)');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      tags.length > 0 ? `Expansions: ${tags.join(' + ')}` : 'Base game deck selected (58 cards).',
+      'info'
+    ),
+  };
+}
+
+export function returnToLobby(
+  room: RoomState,
+  extraSalt?: boolean,
+  extraPepper?: boolean
+): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (typeof extraSalt === 'boolean') room.extraSalt = extraSalt;
+  if (typeof extraPepper === 'boolean') room.extraPepper = extraPepper;
+  room.status = 'LOBBY';
+  room.roundNumber = 0;
+  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  room.deck = [];
+  room.discardA = [];
+  room.discardB = [];
+  room.eventDeck = [];
+  room.activeRoundEvent = null;
+  room.turnPhase = null;
+  room.extraTurnPending = false;
+  room.pendingDrawChoices = [];
+  room.pendingCrabPile = null;
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+  room.pendingLobsterChoices = [];
+  room.lastChanceCallerId = null;
+  room.lastChanceRemainingIds = [];
+  room.roundSummary = null;
+  room.winnerIds = [];
+  for (const p of room.players) {
+    p.score = 0;
+    p.hand = [];
+    p.playedDuos = [];
+    p.isLocked = false;
+    p.lastChanceDone = false;
+    p.jellyfishRestricted = false;
+    p.personalEvent = null;
+    p.coralShieldCard = null;
+    p.lastActionNotice = null;
+  }
+  const exp: string[] = [];
+  if (room.extraSalt) exp.push('Extra Salt');
+  if (room.extraPepper) exp.push('Extra Pepper');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `Returned to lobby • ${exp.length > 0 ? exp.join(' + ') : 'Base Game'}.`,
+      'info'
+    ),
+  };
+}
+
+export function restartGame(
+  room: RoomState,
+  extraSalt?: boolean,
+  extraPepper?: boolean
+): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (room.players.length < 2 || room.players.length > 4) {
+    return { ok: false, error: 'Need 2 to 4 players to restart.' };
+  }
+  if (typeof extraSalt === 'boolean') room.extraSalt = extraSalt;
+  if (typeof extraPepper === 'boolean') room.extraPepper = extraPepper;
+  room.status = 'LOBBY';
+  room.targetScore = getTargetScore(room.players.length);
+  room.roundNumber = 0;
+  room.eventDeck = [];
+  room.activeRoundEvent = null;
+  room.winnerIds = [];
+  room.roundSummary = null;
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+  room.pendingLobsterChoices = [];
+  for (const p of room.players) {
+    p.score = 0;
+    p.jellyfishRestricted = false;
+    p.personalEvent = null;
+    p.coralShieldCard = null;
+    p.lastActionNotice = null;
+  }
+  return startNextRound(room);
+}
+
+export function startNextRound(room: RoomState, customDeck?: Card[]): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (room.status === 'GAME_END') {
+    return { ok: false, error: 'Game has ended. Start a new game to play again.' };
+  }
+  if (room.players.length < 2) {
+    return { ok: false, error: 'Need at least 2 players.' };
+  }
+
+  room.roundNumber += 1;
+  room.deck = customDeck ? [...customDeck] : shuffleDeck(createDeck({ extraSalt: room.extraSalt }));
+  room.discardA = [];
+  room.discardB = [];
+
+  if (room.extraPepper) {
+    if (room.roundNumber === 1 || room.eventDeck.length === 0) {
+      room.eventDeck = createShuffledEventDeck();
+    }
+    room.activeRoundEvent = room.eventDeck.pop() ?? null;
+  } else {
+    room.eventDeck = [];
+    room.activeRoundEvent = null;
+  }
+
+  const cardA = room.deck.pop();
+  const cardB = room.deck.pop();
+  if (cardA) room.discardA.push(cardA);
+  if (cardB) room.discardB.push(cardB);
+
+  for (const p of room.players) {
+    p.hand = [];
+    p.playedDuos = [];
+    p.isLocked = false;
+    p.lastChanceDone = false;
+    p.jellyfishRestricted = false;
+    p.coralShieldCard = null;
+    p.lastActionNotice = null;
+  }
+
+  room.currentTurnIndex = (room.roundNumber - 1) % room.players.length;
+  room.status = 'PLAYING';
+  room.turnPhase = 'DRAW';
+  room.extraTurnPending = false;
+  room.pendingDrawChoices = [];
+  room.pendingCrabPile = null;
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+  room.pendingLobsterChoices = [];
+  room.lastChanceCallerId = null;
+  room.lastChanceRemainingIds = [];
+  room.roundSummary = null;
+
+  const starter = room.players[room.currentTurnIndex];
+  const eventNote = room.activeRoundEvent
+    ? ` Event: ${room.activeRoundEvent.emoji} ${room.activeRoundEvent.name}!`
+    : '';
+  const notification = makeNotification(
+    room,
+    `Round ${room.roundNumber} started!${eventNote} ${starter.avatar} ${starter.name} goes first.`,
+    room.activeRoundEvent ? 'alert' : 'info'
+  );
+  return { ok: true, notification };
+}
+
+function finalizeRound(
+  room: RoomState,
+  endReason: RoundEndReason,
+  callerId: string | null
+): GameNotification {
+  const caller = callerId ? room.players.find((p) => p.id === callerId) ?? null : null;
+  const breakdowns = new Map(
+    room.players.map((p) => [p.id, calculateScore(p.hand, p.playedDuos, getPlayerEventFlags(room, p))])
+  );
+
+  let callerWon: boolean | null = null;
+  if (endReason === 'LAST_CHANCE' && caller) {
+    const callerCardPts = breakdowns.get(caller.id)!.cardPoints;
+    const bestOther = Math.max(
+      ...room.players
+        .filter((p) => p.id !== caller.id)
+        .map((p) => breakdowns.get(p.id)!.cardPoints)
+    );
+    callerWon = callerCardPts >= bestOther;
+  }
+
+  const summaries: PlayerRoundSummary[] = room.players.map((p) => {
+    const breakdown = breakdowns.get(p.id)!;
+    const previousTotal = p.score;
+    const isCaller = p.id === callerId;
+    let roundPointsEarned = 0;
+    let reason = '';
+    let callerSucceeded: boolean | null = null;
+
+    if (endReason === 'DECK_EMPTY') {
+      roundPointsEarned = 0;
+      reason = 'Deck ran out — 0 pts';
+    } else if (endReason === 'FOUR_MERMAIDS') {
+      if (isCaller) {
+        roundPointsEarned = breakdown.cardPoints;
+        callerSucceeded = true;
+        const needed = getPlayerMermaidTarget(room, p);
+        reason = `${needed} MERMAIDS — Instant Win!`;
+      } else {
+        roundPointsEarned = 0;
+        reason = 'Round ended by 4 Mermaids';
+      }
+    } else if (endReason === 'STOP') {
+      roundPointsEarned = breakdown.cardPoints;
+      reason = isCaller ? 'Called STOP — Card Points' : 'Card Points';
+    } else if (endReason === 'LAST_CHANCE') {
+      if (isCaller) {
+        callerSucceeded = callerWon;
+        if (callerWon) {
+          roundPointsEarned = breakdown.cardPoints + breakdown.colorBonus;
+          reason = `Won Last Chance! Card (${breakdown.cardPoints}) + Color (${breakdown.colorBonus})`;
+        } else {
+          roundPointsEarned = breakdown.colorBonus;
+          reason = `Beaten on Last Chance — Color Bonus Only (${breakdown.colorBonus})`;
+        }
+      } else if (callerWon) {
+        roundPointsEarned = breakdown.colorBonus;
+        reason = `Color Bonus Only (${breakdown.colorBonus})`;
+      } else {
+        roundPointsEarned = breakdown.cardPoints;
+        reason = `Card Points (${breakdown.cardPoints})`;
+      }
+    }
+
+    p.score += roundPointsEarned;
+    p.lastActionNotice = null;
+
+    return {
+      playerId: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      hand: [...p.hand],
+      playedDuos: p.playedDuos.map((d) => ({ ...d, cards: [...d.cards] })),
+      breakdown,
+      roundPointsEarned,
+      previousTotal,
+      newTotal: p.score,
+      isCaller,
+      isBot: p.isBot,
+      callerSucceeded,
+      reason,
+    };
+  });
+
+  room.turnPhase = null;
+  room.extraTurnPending = false;
+  room.pendingDrawChoices = [];
+  room.pendingCrabPile = null;
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+  room.pendingLobsterChoices = [];
+
+  let winnerIds: string[] = [];
+  if (endReason === 'FOUR_MERMAIDS' && callerId) {
+    winnerIds = [callerId];
+    room.status = 'GAME_END';
+  } else {
+    const qualifiers = room.players.filter((p) => p.score >= room.targetScore);
+    if (qualifiers.length > 0) {
+      const topScore = Math.max(...qualifiers.map((p) => p.score));
+      winnerIds = qualifiers.filter((p) => p.score === topScore).map((p) => p.id);
+      room.status = 'GAME_END';
+    } else {
+      room.status = 'ROUND_END';
+    }
+  }
+
+  // Extra Pepper: update personal Event Cards based on strict highest (+) / lowest (-) total score
+  let eventOutcome: string | null = null;
+  if (room.extraPepper && room.status !== 'GAME_END') {
+    const maxScore = Math.max(...room.players.map((p) => p.score));
+    const minScore = Math.min(...room.players.map((p) => p.score));
+    const leaders = room.players.filter((p) => p.score === maxScore);
+    const trailers = room.players.filter((p) => p.score === minScore);
+    const uniqueLeader = leaders.length === 1 ? leaders[0] : null;
+    const uniqueTrailer = trailers.length === 1 ? trailers[0] : null;
+
+    const notes: string[] = [];
+    for (const p of room.players) {
+      if (!p.personalEvent) continue;
+      const keeps =
+        p.personalEvent.trophy === '+'
+          ? uniqueLeader?.id === p.id
+          : uniqueTrailer?.id === p.id;
+      if (!keeps) {
+        notes.push(`${p.name} lost ${p.personalEvent.name}`);
+        p.personalEvent = null;
+      }
+    }
+
+    if (room.activeRoundEvent) {
+      const ev = room.activeRoundEvent;
+      const winner = ev.trophy === '+' ? uniqueLeader : uniqueTrailer;
+      if (winner) {
+        winner.personalEvent = ev;
+        notes.push(`${winner.avatar} ${winner.name} earned ${ev.emoji} ${ev.name}!`);
+      } else {
+        notes.push(`${ev.emoji} ${ev.name} discarded (tie).`);
+      }
+      room.activeRoundEvent = null;
+    }
+
+    if (notes.length > 0) {
+      eventOutcome = notes.join(' • ');
+    }
+  }
+
+  room.winnerIds = winnerIds;
+  room.roundSummary = {
+    roundNumber: room.roundNumber,
+    endReason,
+    callerId,
+    callerName: caller?.name ?? null,
+    callerWon,
+    winnerIds,
+    eventOutcome,
+    players: summaries,
+  };
+
+  let msg = '';
+  let kind: GameNotification['kind'] = 'alert';
+  if (endReason === 'FOUR_MERMAIDS' && caller) {
+    const needed = getPlayerMermaidTarget(room, caller);
+    msg = `${caller.avatar} ${caller.name} collected ${needed} MERMAIDS — INSTANT WIN!`;
+    kind = 'win';
+  } else if (endReason === 'DECK_EMPTY') {
+    msg = 'The draw deck ran out! Nobody scores any points this round.';
+  } else if (endReason === 'STOP' && caller) {
+    msg = `${caller.avatar} ${caller.name} called STOP! Round ${room.roundNumber} complete.`;
+  } else if (endReason === 'LAST_CHANCE' && caller) {
+    msg = callerWon
+      ? `${caller.avatar} ${caller.name} WON the Last Chance bet! (+Color Bonus)`
+      : `${caller.avatar} ${caller.name} was beaten on Last Chance!`;
+  }
+
+  if (room.status === 'GAME_END' && endReason !== 'FOUR_MERMAIDS') {
+    const winners = room.players
+      .filter((p) => winnerIds.includes(p.id))
+      .map((p) => `${p.avatar} ${p.name}`)
+      .join(' & ');
+    msg += ` ${winners} wins the game!`;
+    kind = 'win';
+  }
+
+  return makeNotification(room, msg, kind);
+}
+
+function checkFourMermaids(room: RoomState, player: InternalPlayer): GameNotification | null {
+  const needed = getPlayerMermaidTarget(room, player);
+  if (countMermaids(player.hand, player.playedDuos) >= needed) {
+    return finalizeRound(room, 'FOUR_MERMAIDS', player.id);
+  }
+  return null;
+}
+
+function requireActivePlayer(
+  room: RoomState,
+  playerId: string,
+  allowedPhases: TurnPhase[]
+): { ok: true; player: InternalPlayer } | { ok: false; error: string } {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'PLAYING') {
+    return { ok: false, error: 'Round is not active.' };
+  }
+  const current = getCurrentPlayer(room);
+  if (!current || current.id !== playerId) {
+    return { ok: false, error: 'It is not your turn.' };
+  }
+  if (!room.turnPhase || !allowedPhases.includes(room.turnPhase)) {
+    return { ok: false, error: 'Action not allowed in the current turn phase.' };
+  }
+  return { ok: true, player: current };
+}
+
+export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['DRAW']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (room.deck.length === 0) {
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+  }
+
+  // Extra Salt: Jellyfish restriction — opponent may ONLY draw top card of deck and turn ends immediately
+  if (player.jellyfishRestricted) {
+    player.jellyfishRestricted = false;
+    const drawn = room.deck.pop()!;
+    player.hand.push(drawn);
+    player.lastActionNotice = `🪼 Jellyfish effect: drew ${drawn.color} ${drawn.label} and your turn ended.`;
+
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    }
+
+    const advance = advanceTurnAfterPass(room, player);
+    const stungLine = maybeCreateBanter(player, 'jellyfish_stung', true);
+    return {
+      ok: true,
+      notification:
+        advance.endedNotification ??
+        makeNotification(
+          room,
+          `🪼 ${player.avatar} ${player.name} was stung by a Jellyfish — drew 1 card and passed.`,
+          'alert'
+        ),
+      banter: stungLine ? [stungLine] : undefined,
+    };
+  }
+
+  if (room.deck.length === 1) {
+    const lastCard = room.deck.pop()!;
+    player.hand.push(lastCard);
+    player.lastActionNotice = `You drew the last card: ${lastCard.color} ${lastCard.label}.`;
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) return { ok: true, notification: mermaidWin };
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+  }
+
+  const c1 = room.deck.pop()!;
+  const c2 = room.deck.pop()!;
+  room.pendingDrawChoices = [c1, c2];
+  room.turnPhase = 'KEEP_DRAWN';
+  player.lastActionNotice = null;
+
+  const drawLine = maybeCreateBanter(player, 'draw_deck');
+  return {
+    ok: true,
+    notification: makeNotification(room, `${player.avatar} ${player.name} is drawing 2 cards from the deck...`, 'info'),
+    banter: drawLine ? [drawLine] : undefined,
+  };
+}
+
+export function keepDrawnCard(
+  room: RoomState,
+  playerId: string,
+  keepCardId: string,
+  discardPile: PileId
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['KEEP_DRAWN']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (room.pendingDrawChoices.length !== 2) {
+    return { ok: false, error: 'No drawn cards pending.' };
+  }
+
+  const keepIdx = room.pendingDrawChoices.findIndex((c) => c.id === keepCardId);
+  if (keepIdx === -1) {
+    return { ok: false, error: 'Selected card is not in your drawn choices.' };
+  }
+
+  const mustPile = getMustDiscardToPile(room);
+  if (mustPile && discardPile !== mustPile) {
+    return { ok: false, error: `Discard Pile ${mustPile} is empty — you must discard there.` };
+  }
+
+  const kept = room.pendingDrawChoices[keepIdx];
+  const discarded = room.pendingDrawChoices[keepIdx === 0 ? 1 : 0];
+  room.pendingDrawChoices = [];
+
+  player.hand.push(kept);
+  getPile(room, discardPile).push(discarded);
+  player.lastActionNotice = `Kept ${kept.color} ${kept.label} • Discarded ${discarded.color} ${discarded.label} to Pile ${discardPile}.`;
+
+  // Extra Pepper: The Dolphins — discarding a Collector (or Seahorse) draws 1 card from deck
+  let dolphinExtra = '';
+  if (
+    playerHasEvent(room, player, 'dolphins') &&
+    (discarded.category === 'collector' || discarded.type === 'seahorse') &&
+    room.deck.length > 0
+  ) {
+    const bonus = room.deck.pop()!;
+    player.hand.push(bonus);
+    dolphinExtra = ` • 🐬 Dolphins drew ${bonus.color} ${bonus.label}!`;
+    player.lastActionNotice += dolphinExtra;
+  }
+
+  const mermaidWin = checkFourMermaids(room, player);
+  if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+  if (room.deck.length === 0) {
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+  }
+
+  room.turnPhase = 'PLAY';
+  const keepLine = maybeCreateBanter(player, 'keep_card');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `${player.avatar} ${player.name} drew from the deck and discarded a ${discarded.color} ${discarded.label} to Pile ${discardPile}.${dolphinExtra ? ' (🐬 Dolphins bonus draw!)' : ''}`,
+      dolphinExtra ? 'duo' : 'info'
+    ),
+    banter: keepLine ? [keepLine] : undefined,
+  };
+}
+
+export function drawFromDiscard(room: RoomState, playerId: string, pile: PileId): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['DRAW']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (player.jellyfishRestricted) {
+    return { ok: false, error: 'Stung by a Jellyfish! You can only draw the top card of the deck.' };
+  }
+
+  const targetPile = getPile(room, pile);
+  if (targetPile.length === 0) {
+    return { ok: false, error: `Discard Pile ${pile} is empty.` };
+  }
+
+  const card = targetPile.pop()!;
+  player.hand.push(card);
+  player.lastActionNotice = `Took ${card.color} ${card.label} from Discard Pile ${pile}.`;
+
+  const mermaidWin = checkFourMermaids(room, player);
+  if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+  room.turnPhase = 'PLAY';
+  const grabLine = maybeCreateBanter(player, 'draw_discard');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `${player.avatar} ${player.name} took a ${card.color} ${card.label} from Discard Pile ${pile}.`,
+      'info'
+    ),
+    banter: grabLine ? [grabLine] : undefined,
+  };
+}
+
+export function playDuo(
+  room: RoomState,
+  playerId: string,
+  cardIds: string[]
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['PLAY']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (!Array.isArray(cardIds) || (cardIds.length !== 2 && cardIds.length !== 3)) {
+    return { ok: false, error: 'Select 2 cards for a duo (or 3 with a Starfish for a trio).' };
+  }
+  if (new Set(cardIds).size !== cardIds.length) {
+    return { ok: false, error: 'Select distinct cards.' };
+  }
+
+  const cards = cardIds.map((id) => player.hand.find((c) => c.id === id));
+  if (cards.some((c) => !c)) {
+    return { ok: false, error: 'One or more selected cards are not in your hand.' };
+  }
+  const selected = cards as Card[];
+
+  // Extra Salt: Starfish + valid duo = 3-point trio, cancels duo effect!
+  if (selected.length === 3) {
+    const starIdx = selected.findIndex((c) => c.type === 'starfish');
+    if (starIdx === -1) {
+      return { ok: false, error: '3-card plays require a Starfish plus a valid duo pair.' };
+    }
+    const duoCards = selected.filter((_, idx) => idx !== starIdx);
+    const kind = getDuoKind(duoCards[0], duoCards[1], playerHasEvent(room, player, 'water_rodeo'));
+    if (!kind) {
+      return { ok: false, error: 'The other two cards must form a valid duo pair.' };
+    }
+    const removeIds = new Set(cardIds);
+    player.hand = player.hand.filter((c) => !removeIds.has(c.id));
+    player.playedDuos.push({
+      id: randomId(),
+      cards: selected,
+      kind,
+      isTrio: true,
+      points: 3,
+    });
+    player.lastActionNotice = '⭐ Starfish Trio played! Worth +3 points (duo effect cancelled).';
+    const trioLine = maybeCreateBanter(player, 'starfish_trio');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `⭐ ${player.avatar} ${player.name} played a Starfish Trio (+3 pts, effect cancelled)!`,
+        'duo'
+      ),
+      banter: trioLine ? [trioLine] : undefined,
+    };
+  }
+
+  const [c1, c2] = selected;
+  const kind = getDuoKind(c1, c2, playerHasEvent(room, player, 'water_rodeo'));
+  if (!kind) {
+    return { ok: false, error: 'Those two cards do not form a valid duo pair.' };
+  }
+
+  player.hand = player.hand.filter((c) => c.id !== c1.id && c.id !== c2.id);
+  player.playedDuos.push({
+    id: randomId(),
+    cards: [c1, c2],
+    kind,
+    points: 1,
+  });
+
+  // Extra Pepper: Water Rodeo — Swimmer+Swimmer swaps 1 card with opponent
+  if (kind === 'rodeo_swimmer') {
+    const targets = getEligibleStealTargets(room, player.id);
+    if (targets.length === 0 || player.hand.length === 0) {
+      player.lastActionNotice = '🤠 Swimmer pair played (+1 pt), but no swap available.';
+      return {
+        ok: true,
+        notification: makeNotification(
+          room,
+          `🤠 ${player.avatar} ${player.name} played a Water Rodeo Swimmer pair (no swap available).`,
+          'duo'
+        ),
+      };
+    }
+    if (targets.length === 1) {
+      const sole = room.players.find((p) => p.id === targets[0].id)!;
+      prepareStealSlots(room, sole, 'RODEO_SWIMMER_SWAP');
+      player.lastActionNotice = `🤠 Swap 1 card with ${sole.name}: pick yours to give & theirs to take!`;
+    } else {
+      room.pendingStealTargetId = null;
+      room.pendingStealSlots = [];
+      room.turnPhase = 'RODEO_SWIMMER_SWAP';
+      player.lastActionNotice = '🤠 Water Rodeo! Pick an opponent to swap 1 card with.';
+    }
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🤠 ${player.avatar} ${player.name} played Water Rodeo Swimmer pair — swapping cards!`,
+        'steal'
+      ),
+      soundEvents: [{ target: 'room', sound: 'shark_alert' }],
+    };
+  }
+
+  // Extra Pepper: Water Rodeo — Shark+Shark steals 1 played duo pair from opponent
+  if (kind === 'rodeo_shark') {
+    const duoTargets = getEligibleDuoStealTargets(room, player.id);
+    if (duoTargets.length === 0) {
+      player.lastActionNotice = '🤠 Shark pair played (+1 pt), but no opponent has a stealable duo.';
+      return {
+        ok: true,
+        notification: makeNotification(
+          room,
+          `🤠 ${player.avatar} ${player.name} played a Water Rodeo Shark pair (no duos to steal).`,
+          'duo'
+        ),
+      };
+    }
+    room.turnPhase = 'RODEO_SHARK_STEAL';
+    player.lastActionNotice = '🤠 Water Rodeo Shark pair! Steal 1 face-up duo pair from an opponent.';
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🤠 ${player.avatar} ${player.name} played Water Rodeo Shark pair — eyeing a played duo!`,
+        'steal'
+      ),
+      soundEvents: [{ target: 'room', sound: 'shark_alert' }],
+    };
+  }
+
+  if (kind === 'jellyfish_swimmer') {
+    let affected = 0;
+    for (const p of room.players) {
+      if (p.id !== player.id && p.id !== room.lastChanceCallerId) {
+        p.jellyfishRestricted = true;
+        p.lastActionNotice = `🪼 ${player.name} played Jellyfish + Swimmer! On your next turn you can only draw 1 card from the deck.`;
+        affected++;
+      }
+    }
+    player.lastActionNotice = `🪼 Jellyfish + Swimmer played! ${affected} opponent${affected === 1 ? '' : 's'} can only draw 1 card next turn.`;
+    const jfLine = maybeCreateBanter(player, 'jellyfish_play');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🪼 ${player.avatar} ${player.name} played Jellyfish + Swimmer! Opponents are stunned next turn!`,
+        'steal'
+      ),
+      soundEvents: [{ target: 'room', sound: 'jellyfish_zap' }],
+      banter: jfLine ? [jfLine] : undefined,
+    };
+  }
+
+  if (kind === 'lobster_crab') {
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    }
+    const count = Math.min(5, room.deck.length);
+    const choices: Card[] = [];
+    for (let i = 0; i < count; i++) {
+      choices.push(room.deck.pop()!);
+    }
+    room.pendingLobsterChoices = choices;
+    room.turnPhase = 'LOBSTER_PICK_CARD';
+    player.lastActionNotice = `🦞 Lobster + Crab! Pick 1 of the top ${count} cards (the rest shuffle back).`;
+    const lobLine = maybeCreateBanter(player, 'lobster');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🦞 ${player.avatar} ${player.name} played Lobster + Crab and is searching the top ${count} cards!`,
+        'duo'
+      ),
+      banter: lobLine ? [lobLine] : undefined,
+    };
+  }
+
+  if (kind === 'boat') {
+    room.extraTurnPending = true;
+    player.lastActionNotice = 'Boat Pair played! You get an extra turn when you end this turn.';
+    const boatLine = maybeCreateBanter(player, 'boat');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `${player.avatar} ${player.name} played a Boat pair (+1 extra turn)!`,
+        'duo'
+      ),
+      banter: boatLine ? [boatLine] : undefined,
+    };
+  }
+
+  if (kind === 'fish') {
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    }
+    const drawCount = playerHasEvent(room, player, 'sunfish') ? Math.min(2, room.deck.length) : 1;
+    const drawnCards: Card[] = [];
+    for (let i = 0; i < drawCount; i++) {
+      const card = room.deck.pop()!;
+      player.hand.push(card);
+      drawnCards.push(card);
+    }
+    const names = drawnCards.map((c) => `${c.color} ${c.label}`).join(' & ');
+    player.lastActionNotice = `Fish Pair played!${drawCount === 2 ? ' (☀️ Sunfish!)' : ''} You drew ${names}.`;
+
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    }
+
+    const fishLine = maybeCreateBanter(player, 'fish');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `${player.avatar} ${player.name} played a Fish pair and drew ${drawCount} card${drawCount === 1 ? '' : 's'}${drawCount === 2 ? ' (Sunfish!)' : ''}!`,
+        'duo'
+      ),
+      banter: fishLine ? [fishLine] : undefined,
+    };
+  }
+
+  if (kind === 'crab') {
+    const hasA = room.discardA.length > 0;
+    const hasB = room.discardB.length > 0;
+    if (!hasA && !hasB) {
+      player.lastActionNotice = 'Crab Pair played (+1 pt), but both discard piles are empty.';
+      return {
+        ok: true,
+        notification: makeNotification(
+          room,
+          `${player.avatar} ${player.name} played a Crab pair (both discard piles are empty).`,
+          'duo'
+        ),
+      };
+    }
+
+    // Extra Pepper: The Hermit Crab — take the top card of EACH non-empty discard pile
+    if (playerHasEvent(room, player, 'hermit_crab')) {
+      const taken: Card[] = [];
+      if (room.discardA.length > 0) {
+        const cA = room.discardA.pop()!;
+        player.hand.push(cA);
+        taken.push(cA);
+      }
+      if (room.discardB.length > 0) {
+        const cB = room.discardB.pop()!;
+        player.hand.push(cB);
+        taken.push(cB);
+      }
+      player.lastActionNotice = `🐚 Hermit Crab! Took ${taken.map((c) => `${c.color} ${c.label}`).join(' & ')}.`;
+      const mermaidWin = checkFourMermaids(room, player);
+      if (mermaidWin) return { ok: true, notification: mermaidWin };
+      return {
+        ok: true,
+        notification: makeNotification(
+          room,
+          `🐚 ${player.avatar} ${player.name} triggered Hermit Crab and took ${taken.length} top discard card${taken.length === 1 ? '' : 's'}!`,
+          'duo'
+        ),
+      };
+    }
+
+    if (hasA && !hasB) {
+      room.pendingCrabPile = 'A';
+      room.turnPhase = 'CRAB_PICK_CARD';
+      player.lastActionNotice = 'Crab Pair played! Pick 1 card from Discard Pile A.';
+    } else if (!hasA && hasB) {
+      room.pendingCrabPile = 'B';
+      room.turnPhase = 'CRAB_PICK_CARD';
+      player.lastActionNotice = 'Crab Pair played! Pick 1 card from Discard Pile B.';
+    } else {
+      room.pendingCrabPile = null;
+      room.turnPhase = 'CRAB_PICK_PILE';
+      player.lastActionNotice = 'Crab Pair played! Choose Discard Pile A or B to search.';
+    }
+    const crabLine = maybeCreateBanter(player, 'crab');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `${player.avatar} ${player.name} played a Crab pair and is searching a discard pile!`,
+        'duo'
+      ),
+      banter: crabLine ? [crabLine] : undefined,
+    };
+  }
+
+  // shark_swimmer
+  const targets = getEligibleStealTargets(room, player.id);
+  if (targets.length === 0) {
+    player.lastActionNotice = 'Shark + Swimmer played (+1 pt), but no opponent has a stealable card.';
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `${player.avatar} ${player.name} played Shark + Swimmer (no eligible targets).`,
+        'duo'
+      ),
+    };
+  }
+
+  if (targets.length === 1) {
+    const soleTarget = room.players.find((p) => p.id === targets[0].id)!;
+    prepareStealSlots(room, soleTarget);
+    player.lastActionNotice = `Shark + Swimmer played! Pick a secret card from ${soleTarget.name}'s hand.`;
+    const sharkLine = maybeCreateBanter(player, 'shark_play');
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🦈 ${player.avatar} ${player.name} played Shark + Swimmer and is picking a card from ${soleTarget.name}!`,
+        'steal'
+      ),
+      soundEvents: [{ target: 'room', sound: 'shark_alert' }],
+      banter: sharkLine ? [sharkLine] : undefined,
+    };
+  }
+
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+  room.turnPhase = 'SHARK_SWIMMER_TARGET';
+  player.lastActionNotice = 'Shark + Swimmer played! Pick an opponent to steal a card from.';
+  const sharkLine2 = maybeCreateBanter(player, 'shark_play');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🦈 ${player.avatar} ${player.name} played Shark + Swimmer! Choosing a victim...`,
+      'steal'
+    ),
+    soundEvents: [{ target: 'room', sound: 'shark_alert' }],
+    banter: sharkLine2 ? [sharkLine2] : undefined,
+  };
+}
+
+function prepareStealSlots(
+  room: RoomState,
+  target: InternalPlayer,
+  phase: TurnPhase = 'SHARK_SWIMMER_PICK_CARD'
+): void {
+  const shuffledCardIds = target.hand.map((c) => c.id);
+  for (let i = shuffledCardIds.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffledCardIds[i], shuffledCardIds[j]] = [shuffledCardIds[j], shuffledCardIds[i]];
+  }
+  room.pendingStealTargetId = target.id;
+  room.pendingStealSlots = shuffledCardIds.map((cardId, idx) => ({
+    token: randomId(),
+    cardId,
+    slotNumber: idx + 1,
+  }));
+  room.turnPhase = phase;
+}
+
+export function selectStealTarget(
+  room: RoomState,
+  playerId: string,
+  targetPlayerId: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['SHARK_SWIMMER_TARGET', 'RODEO_SWIMMER_SWAP']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const eligible = getEligibleStealTargets(room, player.id);
+  if (!eligible.some((t) => t.id === targetPlayerId)) {
+    return { ok: false, error: 'Invalid steal target.' };
+  }
+
+  const target = room.players.find((p) => p.id === targetPlayerId)!;
+  const nextPhase: TurnPhase =
+    room.turnPhase === 'RODEO_SWIMMER_SWAP' ? 'RODEO_SWIMMER_SWAP' : 'SHARK_SWIMMER_PICK_CARD';
+  prepareStealSlots(room, target, nextPhase);
+  player.lastActionNotice =
+    nextPhase === 'RODEO_SWIMMER_SWAP'
+      ? `🤠 Swap 1 card with ${target.name}!`
+      : `Pick 1 secret card from ${target.name}'s hand!`;
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      nextPhase === 'RODEO_SWIMMER_SWAP'
+        ? `🤠 ${player.avatar} ${player.name} is swapping a card with ${target.name}...`
+        : `🦈 ${player.avatar} ${player.name} is picking a secret card from ${target.name}'s hand...`,
+      'steal'
+    ),
+  };
+}
+
+export function resolveWaterRodeoSwimmer(
+  room: RoomState,
+  playerId: string,
+  giveCardId: string,
+  stealToken: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['RODEO_SWIMMER_SWAP']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (!room.pendingStealTargetId) {
+    return { ok: false, error: 'Choose an opponent first.' };
+  }
+  const target = room.players.find((p) => p.id === room.pendingStealTargetId);
+  if (!target || target.coralShieldCard !== null) {
+    return { ok: false, error: 'Target is no longer valid.' };
+  }
+  const giveIdx = player.hand.findIndex((c) => c.id === giveCardId);
+  if (giveIdx === -1) {
+    return { ok: false, error: 'Select one of your own cards to give.' };
+  }
+  const slot = room.pendingStealSlots.find((s) => s.token === stealToken);
+  if (!slot) {
+    return { ok: false, error: 'Selected opponent card is no longer available.' };
+  }
+  const takeIdx = target.hand.findIndex((c) => c.id === slot.cardId);
+  if (takeIdx === -1) {
+    return { ok: false, error: 'Target card not found.' };
+  }
+
+  const [given] = player.hand.splice(giveIdx, 1);
+  const [taken] = target.hand.splice(takeIdx, 1);
+  player.hand.push(taken);
+  target.hand.push(given);
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+
+  player.lastActionNotice = `🤠 Swapped your ${given.label} for ${target.name}'s ${taken.color} ${taken.label}!`;
+  target.lastActionNotice = `🤠 ${player.name} swapped your ${taken.label} for their ${given.color} ${given.label}!`;
+
+  const soundEvents = [
+    { target: 'host', sound: 'steal_success' as const },
+    { target: player.id, sound: 'steal_success' as const },
+    { target: target.id, sound: 'steal_victim' as const },
+  ];
+
+  const mermaidWin = checkFourMermaids(room, player) ?? checkFourMermaids(room, target);
+  if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents };
+
+  const swapBanter = [
+    maybeCreateBanter(player, 'rodeo_swap'),
+    maybeCreateBanter(target, 'got_stolen'),
+  ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  room.turnPhase = 'PLAY';
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🤠 ${player.avatar} ${player.name} swapped a card with ${target.name}!`,
+      'steal'
+    ),
+    soundEvents,
+    banter: swapBanter.length > 0 ? swapBanter : undefined,
+  };
+}
+
+export function resolveWaterRodeoShark(
+  room: RoomState,
+  playerId: string,
+  targetPlayerId: string,
+  duoId: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['RODEO_SHARK_STEAL']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const eligible = getEligibleDuoStealTargets(room, player.id);
+  if (!eligible.some((t) => t.id === targetPlayerId)) {
+    return { ok: false, error: 'Invalid duo steal target.' };
+  }
+  const target = room.players.find((p) => p.id === targetPlayerId)!;
+  const dIdx = target.playedDuos.findIndex((d) => d.id === duoId);
+  if (dIdx === -1) {
+    return { ok: false, error: 'Selected duo pair was not found.' };
+  }
+  const [stolenDuo] = target.playedDuos.splice(dIdx, 1);
+  player.playedDuos.push(stolenDuo);
+
+  player.lastActionNotice = `🤠 Stole ${target.name}'s played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
+  target.lastActionNotice = `🤠 ${player.name} stole your played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
+  room.turnPhase = 'PLAY';
+
+  const duoStealBanter = [
+    maybeCreateBanter(player, 'rodeo_duo_steal'),
+    maybeCreateBanter(target, 'got_stolen'),
+  ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🤠 ${player.avatar} ${player.name} stole a played ${stolenDuo.isTrio ? 'Trio' : 'Duo'} from ${target.name}!`,
+      'steal'
+    ),
+    soundEvents: [
+      { target: 'host', sound: 'steal_success' },
+      { target: player.id, sound: 'steal_success' },
+      { target: target.id, sound: 'steal_victim' },
+    ],
+    banter: duoStealBanter.length > 0 ? duoStealBanter : undefined,
+  };
+}
+
+export function activateCoralReef(
+  room: RoomState,
+  playerId: string,
+  shellCardId: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['PLAY']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  if (!playerHasEvent(room, player, 'coral_reef')) {
+    return { ok: false, error: 'Coral Reef is not active for you.' };
+  }
+  if (player.coralShieldCard) {
+    return { ok: false, error: 'Your Coral Reef shield is already active this round.' };
+  }
+  const idx = player.hand.findIndex((c) => c.id === shellCardId && c.type === 'shell');
+  if (idx === -1) {
+    return { ok: false, error: 'Choose a Shell card from your hand.' };
+  }
+  const [shield] = player.hand.splice(idx, 1);
+  player.coralShieldCard = shield;
+  player.lastActionNotice = '🪸 Coral Reef active! You are immune to steals for the rest of this round.';
+  const reefLine = maybeCreateBanter(player, 'coral_shield');
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🪸 ${player.avatar} ${player.name} placed a Shell face-down — immune to steals!`,
+      'duo'
+    ),
+    banter: reefLine ? [reefLine] : undefined,
+  };
+}
+
+export function resolveAngelfish(
+  room: RoomState,
+  playerId: string,
+  pile: PileId | null
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['ANGELFISH_PICK']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  let takenMsg = '';
+  if (pile === 'A' || pile === 'B') {
+    const targetPile = getPile(room, pile);
+    if (targetPile.length === 0) {
+      return { ok: false, error: `Discard Pile ${pile} is empty.` };
+    }
+    const card = targetPile.pop()!;
+    player.hand.push(card);
+    takenMsg = ` (🐠 Angelfish took ${card.color} ${card.label} from Pile ${pile})`;
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) return { ok: true, notification: mermaidWin };
+  }
+
+  const advance = advanceTurnAfterPass(room, player);
+  return {
+    ok: true,
+    notification:
+      advance.endedNotification ??
+      makeNotification(
+        room,
+        `${advance.normalNotification?.message ?? ''}${takenMsg}`,
+        takenMsg ? 'duo' : 'info'
+      ),
+  };
+}
+
+export function selectCrabPile(room: RoomState, playerId: string, pile: PileId): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['CRAB_PICK_PILE']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const targetPile = getPile(room, pile);
+  if (targetPile.length === 0) {
+    return { ok: false, error: `Discard Pile ${pile} is empty.` };
+  }
+
+  room.pendingCrabPile = pile;
+  room.turnPhase = 'CRAB_PICK_CARD';
+  player.lastActionNotice = `Viewing Discard Pile ${pile} (${targetPile.length} card${targetPile.length === 1 ? '' : 's'}).`;
+  return { ok: true };
+}
+
+export function resolveCrab(
+  room: RoomState,
+  playerId: string,
+  pile: PileId,
+  chosenCardId: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['CRAB_PICK_CARD', 'CRAB_PICK_PILE']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const effectivePile = room.pendingCrabPile ?? pile;
+  const targetPile = getPile(room, effectivePile);
+  const idx = targetPile.findIndex((c) => c.id === chosenCardId);
+  if (idx === -1) {
+    return { ok: false, error: 'Chosen card is not in that discard pile.' };
+  }
+
+  const [taken] = targetPile.splice(idx, 1);
+  player.hand.push(taken);
+  room.pendingCrabPile = null;
+  player.lastActionNotice = `Took a card from Discard Pile ${effectivePile}: ${taken.color} ${taken.label}!`;
+
+  const mermaidWin = checkFourMermaids(room, player);
+  if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+  room.turnPhase = 'PLAY';
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `${player.avatar} ${player.name} pulled a card from Discard Pile ${effectivePile} with their Crabs!`,
+      'duo'
+    ),
+  };
+}
+
+export function resolveSharkSwimmer(
+  room: RoomState,
+  playerId: string,
+  targetPlayerId: string,
+  stealToken?: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, [
+    'SHARK_SWIMMER_PICK_CARD',
+    'SHARK_SWIMMER_TARGET',
+  ]);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const effectiveTargetId = room.pendingStealTargetId ?? targetPlayerId;
+  const eligible = getEligibleStealTargets(room, player.id);
+  if (!eligible.some((t) => t.id === effectiveTargetId)) {
+    return { ok: false, error: 'Invalid steal target.' };
+  }
+
+  const target = room.players.find((p) => p.id === effectiveTargetId)!;
+  let stealIdx = -1;
+
+  if (stealToken && room.pendingStealSlots.length > 0) {
+    const slot = room.pendingStealSlots.find((s) => s.token === stealToken);
+    if (!slot) {
+      return { ok: false, error: 'Selected hidden card is no longer available.' };
+    }
+    stealIdx = target.hand.findIndex((c) => c.id === slot.cardId);
+  }
+
+  if (stealIdx === -1) {
+    stealIdx = Math.floor(Math.random() * target.hand.length);
+  }
+
+  const [stolen] = target.hand.splice(stealIdx, 1);
+  player.hand.push(stolen);
+  room.pendingStealTargetId = null;
+  room.pendingStealSlots = [];
+
+  player.lastActionNotice = `Stole ${stolen.color} ${stolen.label} from ${target.name}!`;
+  target.lastActionNotice = `${player.avatar} ${player.name} stole your ${stolen.color} ${stolen.label}!`;
+
+  const soundEvents = [
+    { target: 'host', sound: 'steal_success' as const },
+    { target: player.id, sound: 'steal_success' as const },
+    { target: target.id, sound: 'steal_victim' as const },
+  ];
+
+  const stealBanter = [
+    maybeCreateBanter(player, 'steal_done'),
+    maybeCreateBanter(target, 'got_stolen'),
+  ].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  const mermaidWin = checkFourMermaids(room, player);
+  if (mermaidWin) {
+    const mLine = maybeCreateBanter(player, 'mermaid_win', true);
+    return {
+      ok: true,
+      notification: mermaidWin,
+      soundEvents,
+      banter: mLine ? [mLine] : stealBanter,
+    };
+  }
+
+  room.turnPhase = 'PLAY';
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🦈 ${player.avatar} ${player.name} stole a card from ${target.name}!`,
+      'steal'
+    ),
+    playerNotices: {
+      [target.id]: target.lastActionNotice,
+    },
+    soundEvents,
+    banter: stealBanter.length > 0 ? stealBanter : undefined,
+  };
+}
+
+export function resolveLobster(
+  room: RoomState,
+  playerId: string,
+  chosenCardId: string
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['LOBSTER_PICK_CARD']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const idx = room.pendingLobsterChoices.findIndex((c) => c.id === chosenCardId);
+  if (idx === -1) {
+    return { ok: false, error: 'Chosen card is not in the Lobster draw choices.' };
+  }
+
+  const [kept] = room.pendingLobsterChoices.splice(idx, 1);
+  player.hand.push(kept);
+  const returnedCount = room.pendingLobsterChoices.length;
+  room.deck = shuffleDeck([...room.deck, ...room.pendingLobsterChoices]);
+  room.pendingLobsterChoices = [];
+  player.lastActionNotice = `🦞 Took ${kept.color} ${kept.label}! Returned ${returnedCount} card${returnedCount === 1 ? '' : 's'} & shuffled deck.`;
+
+  const mermaidWin = checkFourMermaids(room, player);
+  if (mermaidWin) return { ok: true, notification: mermaidWin };
+
+  if (room.deck.length === 0) {
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+  }
+
+  room.turnPhase = 'PLAY';
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🦞 ${player.avatar} ${player.name} kept 1 card from Lobster + Crab and shuffled the deck.`,
+      'duo'
+    ),
+  };
+}
+
+function advanceTurnAfterPass(
+  room: RoomState,
+  player: InternalPlayer
+): { endedNotification?: GameNotification; normalNotification?: GameNotification } {
+  if (room.extraTurnPending) {
+    room.extraTurnPending = false;
+    room.turnPhase = 'DRAW';
+    player.lastActionNotice = 'Extra turn from your Boat pair! Draw again.';
+    return {
+      normalNotification: makeNotification(
+        room,
+        `${player.avatar} ${player.name} takes their bonus Boat turn!`,
+        'duo'
+      ),
+    };
+  }
+
+  if (room.lastChanceCallerId !== null) {
+    player.lastChanceDone = true;
+    room.lastChanceRemainingIds.shift();
+    if (room.lastChanceRemainingIds.length === 0) {
+      return { endedNotification: finalizeRound(room, 'LAST_CHANCE', room.lastChanceCallerId) };
+    }
+    const nextId = room.lastChanceRemainingIds[0];
+    room.currentTurnIndex = room.players.findIndex((p) => p.id === nextId);
+    room.turnPhase = 'DRAW';
+    const nextPlayer = room.players[room.currentTurnIndex];
+    return {
+      normalNotification: makeNotification(
+        room,
+        `LAST CHANCE: ${nextPlayer.avatar} ${nextPlayer.name}'s final turn!`,
+        'alert'
+      ),
+    };
+  }
+
+  room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
+  room.turnPhase = 'DRAW';
+  const nextPlayer = room.players[room.currentTurnIndex];
+  return {
+    normalNotification: makeNotification(room, `${nextPlayer.avatar} ${nextPlayer.name}'s turn.`, 'info'),
+  };
+}
+
+export function endTurn(
+  room: RoomState,
+  playerId: string,
+  action: 'PASS' | 'STOP' | 'LAST_CHANCE'
+): ActionResult {
+  const check = requireActivePlayer(room, playerId, ['PLAY']);
+  if (!check.ok) return check;
+  const { player } = check;
+
+  const breakdown = calculateScore(player.hand, player.playedDuos, getPlayerEventFlags(room, player));
+  const minEndScore = getPlayerMinEndScore(room, player);
+
+  if (action === 'STOP') {
+    if (room.lastChanceCallerId !== null) {
+      return { ok: false, error: 'Last Chance is already active — finish your turn.' };
+    }
+    if (!canPlayerCallStop(room, player)) {
+      return { ok: false, error: '🐡 Diodon Fish forbids STOP — you must call LAST CHANCE!' };
+    }
+    if (breakdown.cardPoints < minEndScore) {
+      return { ok: false, error: `You need at least ${minEndScore} points to call STOP.` };
+    }
+    const stopNotif = finalizeRound(room, 'STOP', player.id);
+    const stopBanter = [maybeCreateBanter(player, 'stop', true)];
+    const topPts = Math.max(...(room.roundSummary?.players.map((p) => p.roundPointsEarned) ?? [0]));
+    const roundReactor = room.players.find((p) => p.isBot && p.id !== player.id);
+    if (roundReactor && room.roundSummary) {
+      const rSum = room.roundSummary.players.find((s) => s.playerId === roundReactor.id);
+      if (rSum) {
+        stopBanter.push(
+          maybeCreateBanter(roundReactor, rSum.roundPointsEarned === topPts ? 'round_win' : 'round_lose')
+        );
+      }
+    }
+    return {
+      ok: true,
+      notification: stopNotif,
+      banter: stopBanter.filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    };
+  }
+
+  if (action === 'LAST_CHANCE') {
+    if (room.lastChanceCallerId !== null) {
+      return { ok: false, error: 'Last Chance is already active.' };
+    }
+    if (breakdown.cardPoints < minEndScore) {
+      return { ok: false, error: `You need at least ${minEndScore} points to call LAST CHANCE.` };
+    }
+
+    room.lastChanceCallerId = player.id;
+    player.isLocked = true;
+    room.extraTurnPending = false;
+    player.lastActionNotice = 'You called LAST CHANCE! Your hand is locked until everyone finishes 1 turn.';
+
+    const remaining: string[] = [];
+    for (let offset = 1; offset < room.players.length; offset++) {
+      const idx = (room.currentTurnIndex + offset) % room.players.length;
+      remaining.push(room.players[idx].id);
+    }
+    room.lastChanceRemainingIds = remaining;
+
+    if (remaining.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'LAST_CHANCE', player.id) };
+    }
+
+    room.currentTurnIndex = room.players.findIndex((p) => p.id === remaining[0]);
+    room.turnPhase = 'DRAW';
+
+    const nextPlayer = room.players[room.currentTurnIndex];
+    const lcBanter = [maybeCreateBanter(player, 'last_chance', true)];
+    const reactor = room.players.find((p) => p.isBot && p.id !== player.id);
+    if (reactor) {
+      lcBanter.push(maybeCreateBanter(reactor, 'react_last_chance'));
+    }
+    return {
+      ok: true,
+      notification: makeNotification(
+        room,
+        `🚨 ${player.avatar} ${player.name} called LAST CHANCE! Every other player gets 1 final turn. (${nextPlayer.name} is up!)`,
+        'alert'
+      ),
+      banter: lcBanter.filter((x): x is NonNullable<typeof x> => Boolean(x)),
+    };
+  }
+
+  // PASS — Extra Pepper: The Angelfish lets you take 1 discard card if A & B share the same color
+  if (!room.extraTurnPending && playerHasEvent(room, player, 'angelfish')) {
+    const topA = getTopCard(room.discardA);
+    const topB = getTopCard(room.discardB);
+    if (topA && topB && topA.color === topB.color) {
+      room.turnPhase = 'ANGELFISH_PICK';
+      player.lastActionNotice = `🐠 Angelfish! Both piles show ${topA.color} — take 1 or skip.`;
+      return {
+        ok: true,
+        notification: makeNotification(
+          room,
+          `🐠 ${player.avatar} ${player.name} triggered The Angelfish (${topA.color} match)!`,
+          'duo'
+        ),
+      };
+    }
+  }
+
+  const advance = advanceTurnAfterPass(room, player);
+  return {
+    ok: true,
+    notification: advance.endedNotification ?? advance.normalNotification,
+  };
+}
+
+export function getPublicGameState(room: RoomState): PublicGameState {
+  const current = getCurrentPlayer(room);
+  return {
+    roomCode: room.roomCode,
+    joinUrl: room.joinBaseUrl.includes('#')
+      ? `${room.joinBaseUrl}/play/${room.roomCode}`
+      : `${room.joinBaseUrl}/#/play/${room.roomCode}`,
+    status: room.status,
+    extraSalt: room.extraSalt,
+    extraPepper: room.extraPepper,
+    activeRoundEvent: room.activeRoundEvent,
+    eventDeckCount: room.eventDeck.length,
+    roundNumber: room.roundNumber,
+    targetScore: room.targetScore,
+    players: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      score: p.score,
+      cardCount: p.hand.length,
+      playedDuos: p.playedDuos,
+      connected: p.connected,
+      isBot: p.isBot,
+      isLocked: p.isLocked,
+      lastChanceDone: p.lastChanceDone,
+      jellyfishRestricted: p.jellyfishRestricted,
+      personalEvent: p.personalEvent,
+      hasCoralShield: p.coralShieldCard !== null,
+    })),
+    deckCount: room.deck.length,
+    discardA: getTopCard(room.discardA),
+    discardACount: room.discardA.length,
+    discardB: getTopCard(room.discardB),
+    discardBCount: room.discardB.length,
+    currentTurnPlayerId: current?.id ?? null,
+    turnPhase: room.turnPhase,
+    extraTurnPending: room.extraTurnPending,
+    lastChanceCallerId: room.lastChanceCallerId,
+    lastChanceRemainingIds: [...room.lastChanceRemainingIds],
+    roundSummary: room.roundSummary,
+    winnerIds: [...room.winnerIds],
+    notifications: [...room.notifications],
+  };
+}
+
+export function getPrivatePlayerState(room: RoomState, playerId: string): PrivatePlayerState | null {
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player) return null;
+
+  const current = getCurrentPlayer(room);
+  const isMyTurn = current?.id === player.id && room.status === 'PLAYING';
+  const breakdown = calculateScore(player.hand, player.playedDuos, getPlayerEventFlags(room, player));
+  const minEndScore = getPlayerMinEndScore(room, player);
+  const canCallStop = canPlayerCallStop(room, player);
+  const waterRodeoActive = playerHasEvent(room, player, 'water_rodeo');
+  const canActivateCoralReef =
+    isMyTurn &&
+    room.turnPhase === 'PLAY' &&
+    playerHasEvent(room, player, 'coral_reef') &&
+    player.coralShieldCard === null &&
+    player.hand.some((c) => c.type === 'shell');
+  const lastChanceCaller = room.lastChanceCallerId
+    ? room.players.find((p) => p.id === room.lastChanceCallerId) ?? null
+    : null;
+
+  const privateState: PrivatePlayerState = {
+    playerId: player.id,
+    name: player.name,
+    avatar: player.avatar,
+    avatarColor: player.avatarColor,
+    roomCode: room.roomCode,
+    status: room.status,
+    extraSalt: room.extraSalt,
+    extraPepper: room.extraPepper,
+    activeRoundEvent: room.activeRoundEvent,
+    personalEvent: player.personalEvent,
+    hasCoralShield: player.coralShieldCard !== null,
+    waterRodeoActive,
+    canActivateCoralReef,
+    minEndScore,
+    canCallStop,
+    roundNumber: room.roundNumber,
+    isMyTurn,
+    turnPhase: isMyTurn ? room.turnPhase : null,
+    extraTurnPending: isMyTurn ? room.extraTurnPending : false,
+    isLocked: player.isLocked,
+    jellyfishRestricted: player.jellyfishRestricted,
+    hand: [...player.hand],
+    playedDuos: player.playedDuos,
+    totalScore: player.score,
+    targetScore: room.targetScore,
+    currentCalculatedScore: breakdown.cardPoints,
+    scoreBreakdown: breakdown,
+    canEndRound:
+      isMyTurn &&
+      room.turnPhase === 'PLAY' &&
+      room.lastChanceCallerId === null &&
+      breakdown.cardPoints >= minEndScore,
+    canPass: isMyTurn && room.turnPhase === 'PLAY',
+    discardA: getTopCard(room.discardA),
+    discardACount: room.discardA.length,
+    discardB: getTopCard(room.discardB),
+    discardBCount: room.discardB.length,
+    deckCount: room.deck.length,
+    currentTurnPlayerName: current?.name ?? null,
+    lastChanceCallerId: room.lastChanceCallerId,
+    lastChanceCallerName: lastChanceCaller?.name ?? null,
+    roundSummary: room.roundSummary,
+    winnerIds: [...room.winnerIds],
+    playersSummary: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      score: p.score,
+      cardCount: p.hand.length,
+      isLocked: p.isLocked,
+      jellyfishRestricted: p.jellyfishRestricted,
+      personalEvent: p.personalEvent,
+      hasCoralShield: p.coralShieldCard !== null,
+      connected: p.connected,
+      isBot: p.isBot,
+    })),
+    lastActionNotice: player.lastActionNotice,
+  };
+
+  if (isMyTurn && room.turnPhase === 'KEEP_DRAWN') {
+    privateState.pendingDrawChoices = [...room.pendingDrawChoices];
+    privateState.mustDiscardToPile = getMustDiscardToPile(room);
+  }
+
+  if (isMyTurn && room.turnPhase === 'CRAB_PICK_CARD' && room.pendingCrabPile) {
+    privateState.pendingCrabPile = room.pendingCrabPile;
+    // Show top card first for intuitive mobile picking
+    privateState.pendingDiscardPileChoices = [...getPile(room, room.pendingCrabPile)].reverse();
+  }
+
+  if (isMyTurn && room.turnPhase === 'SHARK_SWIMMER_TARGET') {
+    privateState.eligibleStealTargets = getEligibleStealTargets(room, player.id);
+  }
+
+  if (
+    isMyTurn &&
+    (room.turnPhase === 'SHARK_SWIMMER_PICK_CARD' || room.turnPhase === 'RODEO_SWIMMER_SWAP')
+  ) {
+    if (room.pendingStealTargetId) {
+      const target = room.players.find((p) => p.id === room.pendingStealTargetId);
+      if (target) {
+        privateState.pendingStealTarget = {
+          id: target.id,
+          name: target.name,
+          avatar: target.avatar,
+          avatarColor: target.avatarColor,
+          cardCount: target.hand.length,
+        };
+        privateState.pendingStealCardSlots = room.pendingStealSlots.map((s) => ({
+          token: s.token,
+          slotNumber: s.slotNumber,
+        }));
+      }
+    } else if (room.turnPhase === 'RODEO_SWIMMER_SWAP') {
+      privateState.eligibleStealTargets = getEligibleStealTargets(room, player.id);
+    }
+  }
+
+  if (isMyTurn && room.turnPhase === 'RODEO_SHARK_STEAL') {
+    privateState.eligibleStealTargets = getEligibleDuoStealTargets(room, player.id);
+  }
+
+  if (isMyTurn && room.turnPhase === 'LOBSTER_PICK_CARD') {
+    privateState.pendingLobsterChoices = [...room.pendingLobsterChoices];
+  }
+
+  return privateState;
+}

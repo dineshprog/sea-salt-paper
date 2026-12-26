@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Monitor, Smartphone, ArrowRight, BookOpen, ChevronDown } from 'lucide-react';
+import { Monitor, Smartphone, ArrowRight, BookOpen, ChevronDown, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card } from '../components/Card';
 import { Card as CardType } from '../types';
@@ -27,7 +27,7 @@ export function Home() {
 
   return (
     <main className="min-h-[100dvh] ocean-felt flex flex-col items-center justify-center px-4 py-8 sm:py-12">
-      <div className="w-full max-w-4xl">
+      <div className="w-full max-w-5xl">
         {/* Hero Origami Title */}
         <header className="text-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-sky-300/30 bg-sky-400/15 px-4 py-1.5 text-xs font-bold uppercase tracking-[0.2em] text-sky-200">
@@ -65,8 +65,29 @@ export function Home() {
           })}
         </div>
 
-        {/* Dual Action Cards */}
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+        {/* Action Cards */}
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+          {/* Instant Solo Play CTA */}
+          <article className="flex flex-col justify-between rounded-3xl border border-emerald-300/35 bg-emerald-500/15 p-6 backdrop-blur-md shadow-paper">
+            <div>
+              <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-400/25 text-emerald-200">
+                <Sparkles className="h-6 w-6" />
+              </div>
+              <h2 className="mt-4 font-display text-2xl font-bold text-white">Play Right Here</h2>
+              <p className="mt-1.5 text-sm text-sky-100/80">
+                Instant game against 1–3 smart tablemates on this device — works offline with Extra Salt &amp; Extra Pepper.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/solo')}
+              className="mt-6 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-300 px-6 py-3 font-display text-lg font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98]"
+            >
+              Play vs Tablemates
+              <ArrowRight className="h-5 w-5" />
+            </button>
+          </article>
+
           {/* Host CTA */}
           <article className="flex flex-col justify-between rounded-3xl border border-white/20 bg-white/10 p-6 backdrop-blur-md shadow-paper">
             <div>
@@ -75,7 +96,7 @@ export function Home() {
               </div>
               <h2 className="mt-4 font-display text-2xl font-bold text-white">Host a Game</h2>
               <p className="mt-1.5 text-sm text-sky-100/80">
-                Open the shared table board on a laptop or TV. Players scan the QR code on your Wi-Fi to join instantly.
+                Open the shared table board on a laptop or TV. Phones scan the QR code to connect directly over WebRTC.
               </p>
             </div>
             <button
@@ -100,7 +121,7 @@ export function Home() {
               </p>
             </div>
 
-            <form onSubmit={handleJoinSubmit} className="mt-6 flex flex-col sm:flex-row gap-2.5">
+            <form onSubmit={handleJoinSubmit} className="mt-6 flex flex-col gap-2.5">
               <label htmlFor="join-code-input" className="sr-only">
                 4-character room code
               </label>
@@ -114,12 +135,12 @@ export function Home() {
                 placeholder="ABCD"
                 value={roomCode}
                 onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
-                className="min-h-[52px] flex-1 rounded-2xl border border-white/25 bg-slate-950/45 px-4 text-center font-display text-2xl font-bold uppercase tracking-[0.25em] text-amber-300 placeholder:text-slate-400/60 focus:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-300/40"
+                className="min-h-[52px] w-full rounded-2xl border border-white/25 bg-slate-950/45 px-4 text-center font-display text-2xl font-bold uppercase tracking-[0.25em] text-amber-300 placeholder:text-slate-400/60 focus:border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-300/40"
               />
               <button
                 type="submit"
                 disabled={roomCode.trim().length < 4}
-                className="min-h-[52px] rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-6 py-3 font-display text-lg font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
+                className="min-h-[52px] w-full rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-6 py-3 font-display text-lg font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 Join
               </button>

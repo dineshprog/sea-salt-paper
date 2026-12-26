@@ -448,7 +448,7 @@ export function HostBoard() {
               </button>
             </div>
             <p className="mt-2 text-xs text-sky-200/75">
-              Make sure all phones are on the same Wi-Fi network.
+              Keep this Host tab open while phones connect directly via WebRTC (works across any Wi-Fi or mobile network).
             </p>
           </section>
 

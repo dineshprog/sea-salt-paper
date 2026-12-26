@@ -35,9 +35,21 @@ function storageKey(code: string) {
   return `ssp_player_${code.toUpperCase()}`;
 }
 
-export function PlayerHand() {
+interface PlayerHandProps {
+  soloMode?: boolean;
+  onSoloNextRound?: () => void;
+  onSoloOpenNewGame?: () => void;
+  onSoloExit?: () => void;
+}
+
+export function PlayerHand({
+  soloMode = false,
+  onSoloNextRound,
+  onSoloOpenNewGame,
+  onSoloExit,
+}: PlayerHandProps = {}) {
   const { roomCode: rawCode = '' } = useParams<{ roomCode: string }>();
-  const roomCode = rawCode.toUpperCase();
+  const roomCode = soloMode ? 'SOLO' : rawCode.toUpperCase();
 
   const [playerName, setPlayerName] = useState('');
   const [joined, setJoined] = useState(false);
@@ -85,6 +97,10 @@ export function PlayerHand() {
   // Listen to socket updates & auto-reconnect saved session for this room
   useEffect(() => {
     const attemptReconnect = () => {
+      if (soloMode) {
+        socket.emit('player:joinRoom', { roomCode: 'SOLO', playerName: 'You' });
+        return;
+      }
       try {
         const saved = localStorage.getItem(storageKey(roomCode));
         if (!saved) return;
@@ -136,7 +152,7 @@ export function PlayerHand() {
     socket.on('game:sound', onSound);
     socket.on('game:banter', onBanter);
 
-    if (socket.connected) {
+    if (socket.connected || soloMode) {
       attemptReconnect();
     }
 
@@ -147,7 +163,7 @@ export function PlayerHand() {
       socket.off('game:sound', onSound);
       socket.off('game:banter', onBanter);
     };
-  }, [roomCode]);
+  }, [roomCode, soloMode]);
 
   // Reset transient selections when hand or phase changes
   useEffect(() => {
@@ -451,6 +467,16 @@ export function PlayerHand() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {soloMode && onSoloOpenNewGame && (
+              <button
+                type="button"
+                onClick={onSoloOpenNewGame}
+                aria-label="New game"
+                className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-2xl border border-amber-300/40 bg-amber-400/15 text-amber-200 active:scale-95"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleMute}
@@ -1397,7 +1423,10 @@ export function PlayerHand() {
         targetScore={state.targetScore}
         extraSalt={state.extraSalt}
         extraPepper={state.extraPepper}
-        isHost={false}
+        isHost={soloMode}
+        onNextRound={soloMode ? onSoloNextRound : undefined}
+        onOpenNewGame={soloMode ? onSoloOpenNewGame : undefined}
+        onClose={soloMode ? onSoloExit : undefined}
       />
     </div>
   );

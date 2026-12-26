@@ -83,6 +83,26 @@ export interface EventCard {
 
 export type SoundKind = 'shark_alert' | 'steal_success' | 'steal_victim' | 'jellyfish_zap';
 
+export interface SoundEvent {
+  target: 'room' | 'host' | string;
+  sound: SoundKind;
+}
+
+export interface EventRuleFlags {
+  danceOfShells?: boolean;
+  kraken?: boolean;
+  tornado?: boolean;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  error?: string;
+  notification?: GameNotification;
+  playerNotices?: Record<string, string>;
+  soundEvents?: SoundEvent[];
+  banter?: BanterMessage[];
+}
+
 export interface Card {
   id: string;
   type: CardType;
