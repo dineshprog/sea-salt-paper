@@ -1,0 +1,16 @@
+{
+  "name": "sea-salt-paper",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Real-time local-multiplayer Sea Salt & Paper with Host Board & Mobile Controllers",
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "test": "npm --prefix server run test",
+    "start": "npm --prefix server run start",
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
