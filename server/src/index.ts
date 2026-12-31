@@ -269,9 +269,22 @@ function scheduleAiIfNeeded(room: RoomState, delayMs?: number) {
     const active = liveRoom.players[liveRoom.currentTurnIndex];
     if (!active || !active.isBot) return;
 
+const DRAMATIC_SOUNDS = new Set([
+  'shark_alert',
+  'steal_success',
+  'steal_victim',
+  'jellyfish_zap',
+  'last_chance',
+  'stop_call',
+  'winner',
+  'loser',
+]);
+
     const result = runSingleAiStep(liveRoom);
     if (!result || !result.ok) return;
-    const hasDramaticSound = Boolean(result.soundEvents && result.soundEvents.length > 0);
+    const hasDramaticSound = Boolean(
+      result.soundEvents?.some((ev) => DRAMATIC_SOUNDS.has(ev.sound))
+    );
     emitRoomSync(
       liveRoom,
       result.notification,
@@ -302,15 +315,22 @@ function emitBanter(roomCode: string, banter?: (BanterMessage | null | undefined
 function emitSoundEvents(room: RoomState, soundEvents?: SoundEvent[]) {
   if (!soundEvents || soundEvents.length === 0) return;
   for (const ev of soundEvents) {
-    if (ev.target === 'room') {
-      io.to(`room:${room.roomCode}`).emit('game:sound', { sound: ev.sound });
-    } else if (ev.target === 'host') {
-      io.to(`host:${room.roomCode}`).emit('game:sound', { sound: ev.sound });
-    } else {
-      const targetPlayer = room.players.find((p) => p.id === ev.target);
-      if (targetPlayer?.socketId) {
-        io.to(targetPlayer.socketId).emit('game:sound', { sound: ev.sound });
+    const dispatch = () => {
+      if (ev.target === 'room') {
+        io.to(`room:${room.roomCode}`).emit('game:sound', { sound: ev.sound });
+      } else if (ev.target === 'host') {
+        io.to(`host:${room.roomCode}`).emit('game:sound', { sound: ev.sound });
+      } else {
+        const targetPlayer = room.players.find((p) => p.id === ev.target);
+        if (targetPlayer?.socketId) {
+          io.to(targetPlayer.socketId).emit('game:sound', { sound: ev.sound });
+        }
       }
+    };
+    if (ev.delayMs && ev.delayMs > 0) {
+      setTimeout(dispatch, ev.delayMs);
+    } else {
+      dispatch();
     }
   }
 }

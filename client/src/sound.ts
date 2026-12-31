@@ -132,7 +132,7 @@ export function playBubbleConfirm(): void {
 }
 
 /**
- * Play synthesized sound effects for Shark + Swimmer card stealing.
+ * Play unique synthesized Web Audio sound effects for every Sea Salt & Paper event.
  */
 export function playSound(kind: SoundKind): void {
   if (isSoundMuted()) return;
@@ -140,39 +140,135 @@ export function playSound(kind: SoundKind): void {
   if (!ctx) return;
   const now = ctx.currentTime;
 
-  if (kind === 'shark_alert') {
-    // Playful Jaws-inspired low two-note motif + ocean splash
-    playNoiseBurst(ctx, now, 0.28, 900, 260, 0.12, 'bandpass');
-    playTone(ctx, now + 0.0, 0.26, 82.4, 80, 'sawtooth', 0.18); // E2
-    playTone(ctx, now + 0.28, 0.24, 87.3, 84, 'sawtooth', 0.18); // F2
-    playTone(ctx, now + 0.56, 0.22, 82.4, 80, 'sawtooth', 0.21); // E2
-    playTone(ctx, now + 0.78, 0.28, 87.3, 84, 'sawtooth', 0.22); // F2
-    playNoiseBurst(ctx, now + 0.85, 0.22, 1600, 420, 0.08, 'highpass');
-    return;
-  }
+  switch (kind) {
+    case 'card_draw_deck':
+      // Crisp double paper riffle (drawing 2 cards from deck)
+      playNoiseBurst(ctx, now, 0.07, 2600, 1200, 0.14, 'bandpass');
+      playTone(ctx, now + 0.01, 0.06, 360, 440, 'triangle', 0.05);
+      playNoiseBurst(ctx, now + 0.09, 0.08, 3000, 1400, 0.15, 'bandpass');
+      playTone(ctx, now + 0.1, 0.07, 420, 520, 'triangle', 0.05);
+      return;
 
-  if (kind === 'steal_success') {
-    // Crisp card snatch + shark chomp + sneaky sparkle chime
-    playNoiseBurst(ctx, now, 0.14, 1800, 600, 0.22, 'bandpass');
-    playTone(ctx, now + 0.05, 0.09, 210, 68, 'triangle', 0.26); // bite snap
-    playTone(ctx, now + 0.14, 0.14, 784, 784, 'sine', 0.14); // G5
-    playTone(ctx, now + 0.24, 0.24, 1046.5, 1175, 'sine', 0.15); // C6 -> D6
-    return;
-  }
+    case 'card_keep':
+      // Soft paper tuck + bright droplet chime (keeping chosen card)
+      playNoiseBurst(ctx, now, 0.09, 1700, 750, 0.13, 'bandpass');
+      playTone(ctx, now + 0.04, 0.12, 587.3, 784, 'sine', 0.1); // D5 -> G5
+      return;
 
-  if (kind === 'steal_victim') {
-    // Playful downward "yoink / splash" sting
-    playNoiseBurst(ctx, now, 0.18, 1200, 280, 0.14, 'bandpass');
-    playTone(ctx, now + 0.02, 0.18, 620, 240, 'triangle', 0.18);
-    playTone(ctx, now + 0.18, 0.28, 320, 140, 'sawtooth', 0.1);
-    return;
-  }
+    case 'card_pick_discard':
+      // Snappy upward card scoop off discard pile
+      playNoiseBurst(ctx, now, 0.1, 1400, 2900, 0.16, 'bandpass');
+      playTone(ctx, now + 0.02, 0.11, 330, 523.3, 'triangle', 0.09); // E4 -> C5
+      return;
 
-  if (kind === 'jellyfish_zap') {
-    // Playful electric bubble wobble
-    playNoiseBurst(ctx, now, 0.18, 2200, 700, 0.1, 'bandpass');
-    playTone(ctx, now + 0.0, 0.09, 680, 420, 'square', 0.09);
-    playTone(ctx, now + 0.08, 0.09, 760, 380, 'square', 0.09);
-    playTone(ctx, now + 0.16, 0.16, 520, 280, 'sine', 0.12);
+    case 'duo_crab':
+      // Playful woody pincer double-clack ("snap-snap!")
+      playNoiseBurst(ctx, now, 0.045, 2100, 900, 0.2, 'bandpass');
+      playTone(ctx, now, 0.05, 520, 220, 'square', 0.1);
+      playNoiseBurst(ctx, now + 0.11, 0.05, 2400, 980, 0.22, 'bandpass');
+      playTone(ctx, now + 0.11, 0.055, 620, 260, 'square', 0.11);
+      return;
+
+    case 'duo_boat':
+      // Breezy nautical whistle + gentle sail wave (extra turn!)
+      playNoiseBurst(ctx, now, 0.26, 700, 1500, 0.09, 'bandpass');
+      playTone(ctx, now + 0.02, 0.16, 440, 554.4, 'sine', 0.12); // A4 -> C#5
+      playTone(ctx, now + 0.16, 0.22, 659.3, 880, 'sine', 0.13); // E5 -> A5
+      return;
+
+    case 'duo_fish':
+      // Bubbly ascending water bloop trio
+      playTone(ctx, now, 0.085, 310, 620, 'sine', 0.13);
+      playTone(ctx, now + 0.09, 0.085, 420, 790, 'sine', 0.13);
+      playTone(ctx, now + 0.18, 0.11, 530, 990, 'sine', 0.12);
+      playNoiseBurst(ctx, now + 0.18, 0.1, 1800, 900, 0.06, 'bandpass');
+      return;
+
+    case 'duo_lobster':
+      // Quick shell rattle + sonar search ping
+      playNoiseBurst(ctx, now, 0.04, 2400, 1100, 0.15, 'bandpass');
+      playNoiseBurst(ctx, now + 0.055, 0.04, 2600, 1200, 0.15, 'bandpass');
+      playNoiseBurst(ctx, now + 0.11, 0.04, 2800, 1300, 0.14, 'bandpass');
+      playTone(ctx, now + 0.16, 0.28, 1174.7, 1140, 'sine', 0.14); // D6 sonar ping
+      return;
+
+    case 'duo_starfish_trio':
+      // Shimmering magical +3 pt sparkle chord
+      playTone(ctx, now, 0.22, 523.3, 523.3, 'triangle', 0.12); // C5
+      playTone(ctx, now + 0.06, 0.24, 659.3, 659.3, 'triangle', 0.12); // E5
+      playTone(ctx, now + 0.12, 0.26, 784, 784, 'sine', 0.13); // G5
+      playTone(ctx, now + 0.18, 0.36, 1046.5, 1108.7, 'sine', 0.15); // C6 shimmer
+      playTone(ctx, now + 0.24, 0.34, 1568, 1568, 'sine', 0.09); // G6 sparkle
+      return;
+
+    case 'shark_alert':
+      // Playful Jaws-inspired low two-note motif + ocean splash
+      playNoiseBurst(ctx, now, 0.28, 900, 260, 0.12, 'bandpass');
+      playTone(ctx, now + 0.0, 0.26, 82.4, 80, 'sawtooth', 0.18); // E2
+      playTone(ctx, now + 0.28, 0.24, 87.3, 84, 'sawtooth', 0.18); // F2
+      playTone(ctx, now + 0.56, 0.22, 82.4, 80, 'sawtooth', 0.21); // E2
+      playTone(ctx, now + 0.78, 0.28, 87.3, 84, 'sawtooth', 0.22); // F2
+      playNoiseBurst(ctx, now + 0.85, 0.22, 1600, 420, 0.08, 'highpass');
+      return;
+
+    case 'steal_success':
+      // Crisp card snatch + shark chomp + sneaky sparkle chime
+      playNoiseBurst(ctx, now, 0.14, 1800, 600, 0.22, 'bandpass');
+      playTone(ctx, now + 0.05, 0.09, 210, 68, 'triangle', 0.26); // bite snap
+      playTone(ctx, now + 0.14, 0.14, 784, 784, 'sine', 0.14); // G5
+      playTone(ctx, now + 0.24, 0.24, 1046.5, 1175, 'sine', 0.15); // C6 -> D6
+      return;
+
+    case 'steal_victim':
+      // Playful downward "yoink / splash" sting
+      playNoiseBurst(ctx, now, 0.18, 1200, 280, 0.14, 'bandpass');
+      playTone(ctx, now + 0.02, 0.18, 620, 240, 'triangle', 0.18);
+      playTone(ctx, now + 0.18, 0.28, 320, 140, 'sawtooth', 0.1);
+      return;
+
+    case 'jellyfish_zap':
+      // Playful electric bubble wobble
+      playNoiseBurst(ctx, now, 0.18, 2200, 700, 0.1, 'bandpass');
+      playTone(ctx, now + 0.0, 0.09, 680, 420, 'square', 0.09);
+      playTone(ctx, now + 0.08, 0.09, 760, 380, 'square', 0.09);
+      playTone(ctx, now + 0.16, 0.16, 520, 280, 'sine', 0.12);
+      return;
+
+    case 'stop_call':
+      // Decisive brass ship's bell double-ring ("STOP — hands down!")
+      playTone(ctx, now, 0.26, 880, 876, 'triangle', 0.18); // A5
+      playTone(ctx, now, 0.34, 1318.5, 1310, 'sine', 0.1); // E6 harmonic
+      playTone(ctx, now + 0.18, 0.38, 880, 874, 'triangle', 0.2); // A5 ring 2
+      playTone(ctx, now + 0.18, 0.45, 1760, 1745, 'sine', 0.09); // A6 overtone
+      return;
+
+    case 'last_chance':
+      // Dramatic nautical foghorn + urgent heartbeat double-thump
+      playNoiseBurst(ctx, now, 0.55, 420, 180, 0.09, 'bandpass');
+      playTone(ctx, now, 0.58, 110, 103.8, 'sawtooth', 0.18); // A2 -> Ab2 horn
+      playTone(ctx, now + 0.02, 0.56, 164.8, 155.6, 'triangle', 0.12); // E3 -> Eb3 harmony
+      playTone(ctx, now + 0.42, 0.16, 72, 48, 'sine', 0.28); // heartbeat 1
+      playTone(ctx, now + 0.62, 0.2, 68, 42, 'sine', 0.3); // heartbeat 2
+      playTone(ctx, now + 0.66, 0.26, 440, 415.3, 'triangle', 0.12); // warning sting
+      return;
+
+    case 'winner':
+      // Bright triumphant victory fanfare (C major arpeggio + brass finish)
+      playTone(ctx, now + 0.0, 0.13, 523.3, 523.3, 'triangle', 0.16); // C5
+      playTone(ctx, now + 0.11, 0.13, 659.3, 659.3, 'triangle', 0.16); // E5
+      playTone(ctx, now + 0.22, 0.13, 784, 784, 'triangle', 0.17); // G5
+      playTone(ctx, now + 0.34, 0.52, 1046.5, 1046.5, 'triangle', 0.2); // C6 hold
+      playTone(ctx, now + 0.34, 0.52, 784, 784, 'sine', 0.12); // G5 harmony
+      playTone(ctx, now + 0.34, 0.52, 659.3, 659.3, 'sine', 0.11); // E5 harmony
+      playTone(ctx, now + 0.46, 0.38, 1318.5, 1318.5, 'sine', 0.09); // E6 sparkle
+      return;
+
+    case 'loser':
+      // Playful sad descending trombone ("wah-wah-wah-waaah")
+      playTone(ctx, now + 0.0, 0.22, 311.1, 305, 'sawtooth', 0.13); // Eb4
+      playTone(ctx, now + 0.24, 0.22, 293.7, 288, 'sawtooth', 0.13); // D4
+      playTone(ctx, now + 0.48, 0.22, 277.2, 272, 'sawtooth', 0.13); // Db4
+      playTone(ctx, now + 0.72, 0.52, 261.6, 238, 'sawtooth', 0.14); // C4 sad slide
+      return;
   }
 }

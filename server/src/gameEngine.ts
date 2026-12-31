@@ -18,6 +18,7 @@ import {
   RoomStatus,
   RoundEndReason,
   RoundSummary,
+  SoundEvent,
   StealTarget,
   TurnPhase,
 } from './types.js';
@@ -773,6 +774,47 @@ function finalizeRound(
   return makeNotification(room, msg, kind);
 }
 
+function buildOutcomeSoundEvents(room: RoomState, delayMs = 0): SoundEvent[] {
+  const events: SoundEvent[] = [];
+  const d = delayMs > 0 ? delayMs : undefined;
+  const summary = room.roundSummary;
+  if (!summary) return events;
+
+  if (summary.endReason === 'DECK_EMPTY' && room.status !== 'GAME_END') {
+    events.push({ target: 'room', sound: 'loser', delayMs: d });
+    return events;
+  }
+
+  let winnerIds: Set<string>;
+  if (room.status === 'GAME_END' && room.winnerIds.length > 0) {
+    winnerIds = new Set(room.winnerIds);
+  } else if (summary.endReason === 'LAST_CHANCE' && summary.callerId && summary.callerWon) {
+    winnerIds = new Set([summary.callerId]);
+  } else {
+    const topRoundPts = Math.max(...summary.players.map((p) => p.roundPointsEarned));
+    winnerIds = new Set(
+      summary.players
+        .filter((p) => p.roundPointsEarned === topRoundPts && (summary.endReason !== 'LAST_CHANCE' || p.playerId !== summary.callerId || summary.callerWon))
+        .map((p) => p.playerId)
+    );
+  }
+
+  const hostGetsWinner =
+    room.status === 'GAME_END' ||
+    summary.endReason !== 'LAST_CHANCE' ||
+    Boolean(summary.callerWon);
+  events.push({ target: 'host', sound: hostGetsWinner ? 'winner' : 'loser', delayMs: d });
+
+  for (const p of room.players) {
+    events.push({
+      target: p.id,
+      sound: winnerIds.has(p.id) ? 'winner' : 'loser',
+      delayMs: d,
+    });
+  }
+  return events;
+}
+
 function checkFourMermaids(room: RoomState, player: InternalPlayer): GameNotification | null {
   const needed = getPlayerMermaidTarget(room, player);
   if (countMermaids(player.hand, player.playedDuos) >= needed) {
@@ -817,10 +859,10 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
     player.lastActionNotice = `🪼 Jellyfish effect: drew ${drawn.color} ${drawn.label} and your turn ended.`;
 
     const mermaidWin = checkFourMermaids(room, player);
-    if (mermaidWin) return { ok: true, notification: mermaidWin };
+    if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
     if (room.deck.length === 0) {
-      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
     }
 
     const advance = advanceTurnAfterPass(room, player);
@@ -834,6 +876,9 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
           `🪼 ${player.avatar} ${player.name} was stung by a Jellyfish — drew 1 card and passed.`,
           'alert'
         ),
+      soundEvents: advance.endedNotification
+        ? buildOutcomeSoundEvents(room)
+        : [{ target: 'room', sound: 'card_draw_deck' }],
       banter: stungLine ? [stungLine] : undefined,
     };
   }
@@ -843,8 +888,8 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
     player.hand.push(lastCard);
     player.lastActionNotice = `You drew the last card: ${lastCard.color} ${lastCard.label}.`;
     const mermaidWin = checkFourMermaids(room, player);
-    if (mermaidWin) return { ok: true, notification: mermaidWin };
-    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
   }
 
   const c1 = room.deck.pop()!;
@@ -857,6 +902,7 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
   return {
     ok: true,
     notification: makeNotification(room, `${player.avatar} ${player.name} is drawing 2 cards from the deck...`, 'info'),
+    soundEvents: [{ target: 'room', sound: 'card_draw_deck' }],
     banter: drawLine ? [drawLine] : undefined,
   };
 }
@@ -907,10 +953,10 @@ export function keepDrawnCard(
   }
 
   const mermaidWin = checkFourMermaids(room, player);
-  if (mermaidWin) return { ok: true, notification: mermaidWin };
+  if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
   if (room.deck.length === 0) {
-    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
   }
 
   room.turnPhase = 'PLAY';
@@ -922,6 +968,7 @@ export function keepDrawnCard(
       `${player.avatar} ${player.name} drew from the deck and discarded a ${discarded.color} ${discarded.label} to Pile ${discardPile}.${dolphinExtra ? ' (🐬 Dolphins bonus draw!)' : ''}`,
       dolphinExtra ? 'duo' : 'info'
     ),
+    soundEvents: [{ target: 'room', sound: 'card_keep' }],
     banter: keepLine ? [keepLine] : undefined,
   };
 }
@@ -945,7 +992,7 @@ export function drawFromDiscard(room: RoomState, playerId: string, pile: PileId)
   player.lastActionNotice = `Took ${card.color} ${card.label} from Discard Pile ${pile}.`;
 
   const mermaidWin = checkFourMermaids(room, player);
-  if (mermaidWin) return { ok: true, notification: mermaidWin };
+  if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
   room.turnPhase = 'PLAY';
   const grabLine = maybeCreateBanter(player, 'draw_discard');
@@ -956,6 +1003,7 @@ export function drawFromDiscard(room: RoomState, playerId: string, pile: PileId)
       `${player.avatar} ${player.name} took a ${card.color} ${card.label} from Discard Pile ${pile}.`,
       'info'
     ),
+    soundEvents: [{ target: 'room', sound: 'card_pick_discard' }],
     banter: grabLine ? [grabLine] : undefined,
   };
 }
@@ -1011,6 +1059,7 @@ export function playDuo(
         `⭐ ${player.avatar} ${player.name} played a Starfish Trio (+3 pts, effect cancelled)!`,
         'duo'
       ),
+      soundEvents: [{ target: 'room', sound: 'duo_starfish_trio' }],
       banter: trioLine ? [trioLine] : undefined,
     };
   }
@@ -1134,6 +1183,7 @@ export function playDuo(
         `🦞 ${player.avatar} ${player.name} played Lobster + Crab and is searching the top ${count} cards!`,
         'duo'
       ),
+      soundEvents: [{ target: 'room', sound: 'duo_lobster' }],
       banter: lobLine ? [lobLine] : undefined,
     };
   }
@@ -1149,6 +1199,7 @@ export function playDuo(
         `${player.avatar} ${player.name} played a Boat pair (+1 extra turn)!`,
         'duo'
       ),
+      soundEvents: [{ target: 'room', sound: 'duo_boat' }],
       banter: boatLine ? [boatLine] : undefined,
     };
   }
@@ -1168,10 +1219,10 @@ export function playDuo(
     player.lastActionNotice = `Fish Pair played!${drawCount === 2 ? ' (☀️ Sunfish!)' : ''} You drew ${names}.`;
 
     const mermaidWin = checkFourMermaids(room, player);
-    if (mermaidWin) return { ok: true, notification: mermaidWin };
+    if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
     if (room.deck.length === 0) {
-      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
     }
 
     const fishLine = maybeCreateBanter(player, 'fish');
@@ -1182,6 +1233,7 @@ export function playDuo(
         `${player.avatar} ${player.name} played a Fish pair and drew ${drawCount} card${drawCount === 1 ? '' : 's'}${drawCount === 2 ? ' (Sunfish!)' : ''}!`,
         'duo'
       ),
+      soundEvents: [{ target: 'room', sound: 'duo_fish' }],
       banter: fishLine ? [fishLine] : undefined,
     };
   }
@@ -1224,6 +1276,7 @@ export function playDuo(
           `🐚 ${player.avatar} ${player.name} triggered Hermit Crab and took ${taken.length} top discard card${taken.length === 1 ? '' : 's'}!`,
           'duo'
         ),
+        soundEvents: [{ target: 'room', sound: 'duo_crab' }],
       };
     }
 
@@ -1248,6 +1301,7 @@ export function playDuo(
         `${player.avatar} ${player.name} played a Crab pair and is searching a discard pile!`,
         'duo'
       ),
+      soundEvents: [{ target: 'room', sound: 'duo_crab' }],
       banter: crabLine ? [crabLine] : undefined,
     };
   }
@@ -1788,6 +1842,10 @@ export function endTurn(
     return {
       ok: true,
       notification: stopNotif,
+      soundEvents: [
+        { target: 'room', sound: 'stop_call' },
+        ...buildOutcomeSoundEvents(room, 580),
+      ],
       banter: stopBanter.filter((x): x is NonNullable<typeof x> => Boolean(x)),
     };
   }
@@ -1813,7 +1871,14 @@ export function endTurn(
     room.lastChanceRemainingIds = remaining;
 
     if (remaining.length === 0) {
-      return { ok: true, notification: finalizeRound(room, 'LAST_CHANCE', player.id) };
+      return {
+        ok: true,
+        notification: finalizeRound(room, 'LAST_CHANCE', player.id),
+        soundEvents: [
+          { target: 'room', sound: 'last_chance' },
+          ...buildOutcomeSoundEvents(room, 850),
+        ],
+      };
     }
 
     room.currentTurnIndex = room.players.findIndex((p) => p.id === remaining[0]);
@@ -1832,6 +1897,7 @@ export function endTurn(
         `🚨 ${player.avatar} ${player.name} called LAST CHANCE! Every other player gets 1 final turn. (${nextPlayer.name} is up!)`,
         'alert'
       ),
+      soundEvents: [{ target: 'room', sound: 'last_chance' }],
       banter: lcBanter.filter((x): x is NonNullable<typeof x> => Boolean(x)),
     };
   }
@@ -1858,6 +1924,7 @@ export function endTurn(
   return {
     ok: true,
     notification: advance.endedNotification ?? advance.normalNotification,
+    soundEvents: advance.endedNotification ? buildOutcomeSoundEvents(room) : undefined,
   };
 }
 

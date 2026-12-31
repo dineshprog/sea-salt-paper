@@ -81,7 +81,23 @@ export interface EventCard {
   summary: string;
 }
 
-export type SoundKind = 'shark_alert' | 'steal_success' | 'steal_victim' | 'jellyfish_zap';
+export type SoundKind =
+  | 'card_draw_deck'
+  | 'card_keep'
+  | 'card_pick_discard'
+  | 'duo_crab'
+  | 'duo_boat'
+  | 'duo_fish'
+  | 'duo_lobster'
+  | 'duo_starfish_trio'
+  | 'shark_alert'
+  | 'steal_success'
+  | 'steal_victim'
+  | 'jellyfish_zap'
+  | 'stop_call'
+  | 'last_chance'
+  | 'winner'
+  | 'loser';
 
 export interface Card {
   id: string;
