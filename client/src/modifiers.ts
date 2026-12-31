@@ -4,8 +4,6 @@ export type BooleanModifierKey =
   | 'turbo20'
   | 'lowCall5'
   | 'doubleSharks'
-  | 'mermaidRush3'
-  | 'extraStarfish'
   | 'secretBounties'
   | 'tournamentMode';
 
@@ -71,26 +69,6 @@ export const SPICY_MODIFIERS: ModifierMeta[] = [
     activeTrackClass: 'bg-cyan-400',
     pillClass: 'bg-cyan-400/20 text-cyan-100 ring-cyan-300/45',
   },
-  {
-    key: 'mermaidRush3',
-    emoji: '🧜',
-    label: 'Mermaid Rush',
-    shortLabel: '3 Mermaids',
-    badge: '3 to win',
-    description: 'Collect 3 Mermaids instead of 4 for instant victory.',
-    activeTrackClass: 'bg-fuchsia-400',
-    pillClass: 'bg-fuchsia-400/20 text-fuchsia-100 ring-fuchsia-300/45',
-  },
-  {
-    key: 'extraStarfish',
-    emoji: '⭐',
-    label: 'Extra Starfish',
-    shortLabel: '+2 Starfish',
-    badge: '+2 cards',
-    description: 'Mixes 2 bonus Starfish into any deck for +3 pt trios.',
-    activeTrackClass: 'bg-emerald-400',
-    pillClass: 'bg-emerald-400/20 text-emerald-100 ring-emerald-300/45',
-  },
 ];
 
 export const BLITZ_OPTIONS: { value: BlitzSeconds; label: string }[] = [
@@ -143,7 +121,6 @@ export function getExpectedDeckSize(extraSalt: boolean, modifiers?: GameModifier
   let total = 58;
   if (extraSalt) total += 8;
   if (modifiers?.doubleSharks) total += 10;
-  if (modifiers?.extraStarfish) total += 2;
   return total;
 }
 

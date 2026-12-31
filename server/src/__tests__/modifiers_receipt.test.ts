@@ -34,17 +34,12 @@ function makeCard(id: string, type: Card['type'], category: Card['category'], co
   assert.equal(ds.filter((c) => c.type === 'shark').length, 10);
   assert.equal(ds.filter((c) => c.type === 'swimmer').length, 10);
 
-  const es = createDeck({ extraStarfish: true });
-  assert.equal(es.length, EXPECTED_DECK_SIZE + 2);
-  assert.equal(new Set(es.map((c) => c.id)).size, es.length, 'extraStarfish IDs must be unique');
-  assert.equal(es.filter((c) => c.type === 'starfish').length, 2);
-
-  const full = createDeck({ extraSalt: true, doubleSharks: true, extraStarfish: true });
-  assert.equal(full.length, EXPECTED_EXTRA_SALT_SIZE + 12);
+  const full = createDeck({ extraSalt: true, doubleSharks: true });
+  assert.equal(full.length, EXPECTED_EXTRA_SALT_SIZE + 10);
   assert.equal(new Set(full.map((c) => c.id)).size, full.length, 'combined deck IDs must be unique');
 }
 
-// 2. Turbo 20, Low Call 5, Mermaid Rush 3, Trumpet sound, Match Receipt & Persistent Scoreboard
+// 2. Turbo 20, Low Call 5, 4-Mermaid win, Trumpet sound, Match Receipt & Persistent Scoreboard
 {
   const room = createRoom('TEST', 'http://localhost:3001', 'host-1');
   const p1Res = joinOrReconnectPlayer(room, { playerName: 'Marina', socketId: 's1' });
@@ -56,7 +51,7 @@ function makeCard(id: string, type: Card['type'], category: Card['category'], co
   // Toggle modifiers + Extra Salt in lobby
   const optRes = setRoomOptions(room, {
     extraSalt: true,
-    modifiers: { turbo20: true, lowCall5: true, doubleSharks: true, mermaidRush3: true, extraStarfish: true },
+    modifiers: { turbo20: true, lowCall5: true, doubleSharks: true },
   });
   assert.ok(optRes.ok);
   assert.equal(room.targetScore, 20);
@@ -64,8 +59,8 @@ function makeCard(id: string, type: Card['type'], category: Card['category'], co
   const startRes = startGame(room);
   assert.ok(startRes.ok);
   assert.equal(room.targetScore, 20);
-  // 58 base + 8 Extra Salt + 10 Double Sharks/Swimmers + 2 Extra Starfish = 78, minus 2 initial discards = 76
-  assert.equal(room.deck.length, 76);
+  // 58 base + 8 Extra Salt + 10 Double Sharks/Swimmers = 76, minus 2 initial discards = 74
+  assert.equal(room.deck.length, 74);
 
   // Mid-game option change must fail
   const blockedOpt = setRoomOptions(room, { modifiers: { turbo20: false } });
@@ -102,7 +97,7 @@ function makeCard(id: string, type: Card['type'], category: Card['category'], co
   assert.equal(p1.score, 5);
   assert.equal(stopRes.soundEvents?.some((s) => s.sound === 'trumpet_win'), false, 'round end should not trigger trumpet_win');
 
-  // Round 2: Mermaid Rush 3 instant win -> GAME_END + trumpet_win + matchReceipt
+  // Round 2: 4-Mermaid instant win -> GAME_END + trumpet_win + matchReceipt
   const r2 = startNextRound(room, [
     makeCard('m1', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'),
     makeCard('m2', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'),
@@ -116,12 +111,13 @@ function makeCard(id: string, type: Card['type'], category: Card['category'], co
   p1.hand = [
     makeCard('hm1', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'),
     makeCard('hm2', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'),
+    makeCard('hm3', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'),
   ];
-  room.deck.push(makeCard('hm3', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'));
+  room.deck.push(makeCard('hm4', 'mermaid', 'mermaid', 'White', '#F8FAFC', 'Mermaid'));
   room.deck.push(makeCard('dummy', 'crab', 'duo', 'Dark Blue', '#1E3A8A', 'Crab'));
   const drawRes = drawFromDeck(room, p1.id);
   assert.ok(drawRes.ok);
-  const keepRes = keepDrawnCard(room, p1.id, 'hm3', 'A');
+  const keepRes = keepDrawnCard(room, p1.id, 'hm4', 'A');
   assert.ok(keepRes.ok);
   assert.equal(room.status, 'GAME_END');
   assert.deepEqual(room.winnerIds, [p1.id]);

@@ -74,10 +74,7 @@ export function ScoreModal({
   const sortedPlayers = [...summary.players].sort((a, b) => b.newTotal - a.newTotal);
   const winners = sortedPlayers.filter((p) => summary.winnerIds.includes(p.playerId));
   const activeMods = getActiveModifiers(modifiers);
-  const endReasonLabel =
-    summary.endReason === 'FOUR_MERMAIDS' && modifiers?.mermaidRush3
-      ? '3 MERMAIDS — Instant Win!'
-      : END_REASON_LABEL[summary.endReason];
+  const endReasonLabel = END_REASON_LABEL[summary.endReason];
 
   return (
     <dialog

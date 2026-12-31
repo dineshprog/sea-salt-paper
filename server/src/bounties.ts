@@ -123,7 +123,7 @@ export interface BountyEvalContext {
 }
 
 export function evaluateSecretBounty(ctx: BountyEvalContext): SecretBounty {
-  if (ctx.endReason === 'DECK_EMPTY') {
+  if (ctx.endReason === 'DECK_EMPTY' || ctx.endReason === 'FOUR_MERMAIDS') {
     return { ...ctx.bounty, completed: false, voided: true };
   }
 

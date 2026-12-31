@@ -188,9 +188,9 @@ function card(id: string, type: Card['type'], category: Card['category'], color:
   p1.hand.push(card('sw1', 'swimmer', 'duo', 'Yellow', '#FACC15'));
   p2.hand.push(card('x1', 'crab', 'duo', 'Black', '#1F2937'));
   assert.ok(playDuo(room, p1.id, ['sk1', 'sw1']).ok);
-  const st = room.pendingStealSlots[0].token;
-  assert.ok(resolveSharkSwimmer(room, p1.id, p2.id, st).ok);
-  // Wait: remove the stolen crab? No, crab is 0 pts, wait duo is +1 pt -> p1 would have 22 vs 21. Adjust p1 score to 12 first!
+  const crabSlot = room.pendingStealSlots.find((s) => s.cardId === 'x1')!;
+  assert.ok(resolveSharkSwimmer(room, p1.id, p2.id, crabSlot.token).ok);
+  // Duo (+1 pt) + 5 shells (8 pts) + 12 = 21 vs 5 shells (8 pts) + 13 = 21
   p1.score = 12;
 
   const stopTie = endTurn(room, p1.id, 'STOP');

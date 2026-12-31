@@ -516,6 +516,12 @@ export function PlayerHand() {
   const isRodeoSwimmer = state.isMyTurn && state.turnPhase === 'RODEO_SWIMMER_SWAP';
   const isRodeoShark = state.isMyTurn && state.turnPhase === 'RODEO_SHARK_STEAL';
   const firstShellInHand = state.hand.find((c) => c.type === 'shell') ?? null;
+  const selectedShellInHand =
+    state.hand.find((c) => c.type === 'shell' && selectedCardIds.includes(c.id)) ?? null;
+  const coralReefShell = selectedShellInHand ?? firstShellInHand;
+  const shieldedOpponents = state.playersSummary.filter(
+    (p) => p.id !== state.playerId && p.hasCoralShield
+  );
 
   return (
     <div className="min-h-[100dvh] ocean-felt flex flex-col justify-between pb-[132px]">
@@ -741,6 +747,28 @@ export function PlayerHand() {
               </div>
             )}
           </div>
+        )}
+
+        {/* Active Coral Reef Shield status on player's own phone */}
+        {state.hasCoralShield && (
+          <div className="flex items-center gap-2 rounded-2xl border border-rose-300/60 bg-rose-500/25 px-3 py-2 text-xs font-bold text-rose-50 shadow">
+            <span aria-hidden="true" className="text-base">🪸</span>
+            <span>Coral Reef Shield Active — Steals &amp; swaps are blocked this round!</span>
+          </div>
+        )}
+
+        {/* CORAL REEF SHIELD ACTION (works in DRAW or PLAY phase!) */}
+        {state.canActivateCoralReef && coralReefShell && (
+          <button
+            type="button"
+            onClick={() => {
+              emitAction('player:activateCoralReef', { shellCardId: coralReefShell.id });
+              setSelectedCardIds((prev) => prev.filter((id) => id !== coralReefShell.id));
+            }}
+            className="animate-pulse-gentle flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-rose-300/80 bg-gradient-to-r from-rose-500/35 to-pink-500/30 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg active:scale-[0.98]"
+          >
+            🪸 Coral Reef: Hide {coralReefShell.color} Shell (0 pts) to Block Steals
+          </button>
         )}
 
         {/* PHASE 1: DRAW */}
@@ -986,6 +1014,17 @@ export function PlayerHand() {
                   </span>
                 </button>
               ))}
+              {shieldedOpponents.map((opp) => (
+                <div
+                  key={opp.id}
+                  className="flex min-h-[48px] items-center justify-between rounded-2xl border border-rose-300/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-100/85 opacity-80"
+                >
+                  <span className="font-bold">{opp.avatar} {opp.name}</span>
+                  <span className="font-black uppercase tracking-wider text-[10px]">
+                    🪸 Shielded (Blocked)
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -1081,6 +1120,17 @@ export function PlayerHand() {
                   </span>
                 </button>
               ))}
+              {shieldedOpponents.map((opp) => (
+                <div
+                  key={opp.id}
+                  className="flex min-h-[44px] items-center justify-between rounded-2xl border border-rose-300/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-100/85 opacity-80"
+                >
+                  <span className="font-bold">{opp.avatar} {opp.name}</span>
+                  <span className="font-black uppercase tracking-wider text-[10px]">
+                    🪸 Shielded (Blocked)
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -1164,6 +1214,17 @@ export function PlayerHand() {
                   </div>
                 </div>
               ))}
+              {shieldedOpponents.map((opp) => (
+                <div
+                  key={opp.id}
+                  className="flex min-h-[44px] items-center justify-between rounded-2xl border border-rose-300/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-100/85 opacity-80"
+                >
+                  <span className="font-bold">{opp.avatar} {opp.name}</span>
+                  <span className="font-black uppercase tracking-wider text-[10px]">
+                    🪸 Shielded (Blocked)
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -1201,19 +1262,6 @@ export function PlayerHand() {
               Skip
             </button>
           </section>
-        )}
-
-        {/* CORAL REEF SHIELD ACTION */}
-        {state.canActivateCoralReef && firstShellInHand && (
-          <button
-            type="button"
-            onClick={() =>
-              emitAction('player:activateCoralReef', { shellCardId: firstShellInHand.id })
-            }
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-300/50 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 active:scale-[0.98]"
-          >
-            🪸 Coral Reef: Hide 1 Shell (0 pts) to Block Steals This Round
-          </button>
         )}
 
         {/* PLAY PHASE HINT + PLAY DUO ACTION */}

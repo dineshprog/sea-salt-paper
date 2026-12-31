@@ -730,50 +730,6 @@ export function HostBoard() {
                   </span>
                 </label>
               </div>
-              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-white/10 pt-2.5">
-                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
-                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-200">
-                    <Timer className="h-3.5 w-3.5" /> Blitz Shot Clock
-                  </div>
-                  <div className="flex gap-1">
-                    {BLITZ_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => handleToggleOptions({ modifiers: { blitzSeconds: opt.value } })}
-                        className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-                          state.modifiers.blitzSeconds === opt.value
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
-                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-rose-200">
-                    <Flame className="h-3.5 w-3.5" /> Sudden Death OT
-                  </div>
-                  <div className="flex gap-1">
-                    {SUDDEN_DEATH_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => handleToggleOptions({ modifiers: { suddenDeathMode: opt.value } })}
-                        className={`flex-1 rounded-lg px-1.5 py-1 text-[11px] font-bold transition ${
-                          state.modifiers.suddenDeathMode === opt.value
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
             </div>
 
             {/* Spicy Modifiers */}
@@ -788,21 +744,25 @@ export function HostBoard() {
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {SPICY_MODIFIERS.map((mod) => {
+                {SPICY_MODIFIERS.map((mod, idx) => {
                   const enabled = state.modifiers[mod.key];
+                  const isOddLast =
+                    SPICY_MODIFIERS.length % 2 === 1 && idx === SPICY_MODIFIERS.length - 1;
                   return (
                     <label
                       key={mod.key}
                       className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 cursor-pointer transition ${
+                        isOddLast ? 'sm:col-span-2' : ''
+                      } ${
                         enabled
                           ? 'border-white/30 bg-white/10'
                           : 'border-white/10 bg-slate-950/30 hover:bg-white/5'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-white flex-wrap">
-                          <span aria-hidden="true">{mod.emoji}</span>
-                          <span>{mod.label}</span>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                          <span aria-hidden="true" className="shrink-0">{mod.emoji}</span>
+                          <span className="leading-tight">{mod.label}</span>
                         </div>
                         <p className="mt-0.5 text-[10px] leading-snug text-sky-200/75">
                           {mod.description}

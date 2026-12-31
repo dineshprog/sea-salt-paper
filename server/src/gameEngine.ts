@@ -161,8 +161,6 @@ function describeActiveOptions(room: RoomState): string[] {
   if (room.modifiers.turbo20) tags.push('⚡ Turbo 20 pts');
   if (room.modifiers.lowCall5) tags.push('🎯 Low Call 5 pts');
   if (room.modifiers.doubleSharks) tags.push('🦈 Double Sharks');
-  if (room.modifiers.mermaidRush3) tags.push('🧜 3-Mermaid Win');
-  if (room.modifiers.extraStarfish) tags.push('⭐ Extra Starfish');
   if (room.modifiers.secretBounties) tags.push('🎭 Secret Bounties');
   if (room.modifiers.blitzSeconds > 0) tags.push(`⏱️ Blitz ${room.modifiers.blitzSeconds}s`);
   if (room.modifiers.suddenDeathMode === 'tie') tags.push('💣 Sudden Death (Tie)');
@@ -176,8 +174,6 @@ function applyModifierPatch(room: RoomState, patch?: Partial<GameModifiers>): vo
   if (typeof patch.turbo20 === 'boolean') room.modifiers.turbo20 = patch.turbo20;
   if (typeof patch.lowCall5 === 'boolean') room.modifiers.lowCall5 = patch.lowCall5;
   if (typeof patch.doubleSharks === 'boolean') room.modifiers.doubleSharks = patch.doubleSharks;
-  if (typeof patch.mermaidRush3 === 'boolean') room.modifiers.mermaidRush3 = patch.mermaidRush3;
-  if (typeof patch.extraStarfish === 'boolean') room.modifiers.extraStarfish = patch.extraStarfish;
   if (typeof patch.secretBounties === 'boolean') room.modifiers.secretBounties = patch.secretBounties;
   if (patch.blitzSeconds === 0 || patch.blitzSeconds === 15 || patch.blitzSeconds === 25) {
     room.modifiers.blitzSeconds = patch.blitzSeconds as BlitzSeconds;
@@ -252,24 +248,6 @@ function buildDraftOptions(room: RoomState): TournamentDraftOption[] {
       label: 'Turbo 20',
       description: 'First player to 20 pts takes the next match.',
       patch: { modifiers: { turbo20: true } },
-    });
-  }
-  if (!room.modifiers.mermaidRush3) {
-    candidates.push({
-      id: 'mermaidRush3',
-      emoji: '🧜',
-      label: 'Mermaid Rush (3)',
-      description: 'Only 3 Mermaids needed for an instant win!',
-      patch: { modifiers: { mermaidRush3: true } },
-    });
-  }
-  if (!room.modifiers.extraStarfish) {
-    candidates.push({
-      id: 'extraStarfish',
-      emoji: '⭐',
-      label: 'Extra Starfish',
-      description: 'Mix 2 bonus Starfish in for juicy +3 pt trios.',
-      patch: { modifiers: { extraStarfish: true } },
     });
   }
   if (!room.modifiers.secretBounties) {
@@ -698,7 +676,6 @@ function canPlayerCallStop(room: RoomState, player: InternalPlayer): boolean {
 }
 
 function getPlayerMermaidTarget(room: RoomState, player: InternalPlayer): number {
-  if (room.modifiers.mermaidRush3) return 3;
   return playerHasEvent(room, player, 'dance_of_mermaids') ? 3 : 4;
 }
 
@@ -1112,7 +1089,6 @@ export function startNextRound(room: RoomState, customDeck?: Card[]): ActionResu
         createDeck({
           extraSalt: room.extraSalt,
           doubleSharks: room.modifiers.doubleSharks,
-          extraStarfish: room.modifiers.extraStarfish,
         })
       );
   room.discardA = [];
@@ -1649,7 +1625,7 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
   const { player } = check;
 
   if (room.deck.length === 0) {
-    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
   }
 
   // Extra Salt: Jellyfish restriction — opponent may ONLY draw top card of deck and turn ends immediately
@@ -1904,12 +1880,19 @@ export function playDuo(
   if (kind === 'rodeo_swimmer') {
     const targets = getEligibleStealTargets(room, player.id);
     if (targets.length === 0 || player.hand.length === 0) {
-      player.lastActionNotice = '🤠 Swimmer pair played (+1 pt), but no swap available.';
+      const blockedByReef =
+        targets.length === 0 &&
+        room.players.some((p) => p.id !== player.id && p.coralShieldCard !== null);
+      player.lastActionNotice = blockedByReef
+        ? '🤠 Swimmer pair played (+1 pt), but opponent is protected by Coral Reef!'
+        : '🤠 Swimmer pair played (+1 pt), but no swap available.';
       return {
         ok: true,
         notification: makeNotification(
           room,
-          `🤠 ${player.avatar} ${player.name} played a Water Rodeo Swimmer pair (no swap available).`,
+          blockedByReef
+            ? `🪸 ${player.avatar} ${player.name}'s Water Rodeo swap was blocked by Coral Reef!`
+            : `🤠 ${player.avatar} ${player.name} played a Water Rodeo Swimmer pair (no swap available).`,
           'duo'
         ),
       };
@@ -1939,12 +1922,19 @@ export function playDuo(
   if (kind === 'rodeo_shark') {
     const duoTargets = getEligibleDuoStealTargets(room, player.id);
     if (duoTargets.length === 0) {
-      player.lastActionNotice = '🤠 Shark pair played (+1 pt), but no opponent has a stealable duo.';
+      const blockedByReef = room.players.some(
+        (p) => p.id !== player.id && p.coralShieldCard !== null && p.playedDuos.length > 0
+      );
+      player.lastActionNotice = blockedByReef
+        ? '🤠 Shark pair played (+1 pt), but opponent duos are protected by Coral Reef!'
+        : '🤠 Shark pair played (+1 pt), but no opponent has a stealable duo.';
       return {
         ok: true,
         notification: makeNotification(
           room,
-          `🤠 ${player.avatar} ${player.name} played a Water Rodeo Shark pair (no duos to steal).`,
+          blockedByReef
+            ? `🪸 ${player.avatar} ${player.name}'s Water Rodeo duo steal was blocked by Coral Reef!`
+            : `🤠 ${player.avatar} ${player.name} played a Water Rodeo Shark pair (no duos to steal).`,
           'duo'
         ),
       };
@@ -1988,7 +1978,7 @@ export function playDuo(
 
   if (kind === 'lobster_crab') {
     if (room.deck.length === 0) {
-      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
     }
     const count = Math.min(5, room.deck.length);
     const choices: Card[] = [];
@@ -2029,7 +2019,7 @@ export function playDuo(
 
   if (kind === 'fish') {
     if (room.deck.length === 0) {
-      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
     }
     const drawCount = playerHasEvent(room, player, 'sunfish') ? Math.min(2, room.deck.length) : 1;
     const drawnCards: Card[] = [];
@@ -2091,7 +2081,7 @@ export function playDuo(
       }
       player.lastActionNotice = `🐚 Hermit Crab! Took ${taken.map((c) => `${c.color} ${c.label}`).join(' & ')}.`;
       const mermaidWin = checkFourMermaids(room, player);
-      if (mermaidWin) return { ok: true, notification: mermaidWin };
+      if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
       return {
         ok: true,
         notification: makeNotification(
@@ -2132,12 +2122,19 @@ export function playDuo(
   // shark_swimmer
   const targets = getEligibleStealTargets(room, player.id);
   if (targets.length === 0) {
-    player.lastActionNotice = 'Shark + Swimmer played (+1 pt), but no opponent has a stealable card.';
+    const blockedByReef = room.players.some(
+      (p) => p.id !== player.id && p.coralShieldCard !== null && p.hand.length > 0
+    );
+    player.lastActionNotice = blockedByReef
+      ? '🪸 Shark + Swimmer played (+1 pt), but opponent is protected by Coral Reef!'
+      : 'Shark + Swimmer played (+1 pt), but no opponent has a stealable card.';
     return {
       ok: true,
       notification: makeNotification(
         room,
-        `${player.avatar} ${player.name} played Shark + Swimmer (no eligible targets).`,
+        blockedByReef
+          ? `🪸 ${player.avatar} ${player.name}'s Shark + Swimmer steal was blocked by Coral Reef!`
+          : `${player.avatar} ${player.name} played Shark + Swimmer (no eligible targets).`,
         'duo'
       ),
     };
@@ -2363,7 +2360,7 @@ export function activateCoralReef(
   playerId: string,
   shellCardId: string
 ): ActionResult {
-  const check = requireActivePlayer(room, playerId, ['PLAY']);
+  const check = requireActivePlayer(room, playerId, ['DRAW', 'PLAY']);
   if (!check.ok) return check;
   const { player } = check;
 
@@ -2379,7 +2376,7 @@ export function activateCoralReef(
   }
   const [shield] = player.hand.splice(idx, 1);
   player.coralShieldCard = shield;
-  player.lastActionNotice = '🪸 Coral Reef active! You are immune to steals for the rest of this round.';
+  player.lastActionNotice = `🪸 Coral Reef active! Your ${shield.color} Shell is hidden — immune to steals this round.`;
   const reefLine = maybeCreateBanter(player, 'coral_shield');
   return {
     ok: true,
@@ -2388,6 +2385,7 @@ export function activateCoralReef(
       `🪸 ${player.avatar} ${player.name} placed a Shell face-down — immune to steals!`,
       'duo'
     ),
+    soundEvents: [{ target: 'room', sound: 'card_keep' }],
     banter: reefLine ? [reefLine] : undefined,
   };
 }
@@ -2411,7 +2409,7 @@ export function resolveAngelfish(
     player.hand.push(card);
     takenMsg = ` (🐠 Angelfish took ${card.color} ${card.label} from Pile ${pile})`;
     const mermaidWin = checkFourMermaids(room, player);
-    if (mermaidWin) return { ok: true, notification: mermaidWin };
+    if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
   }
 
   const advance = advanceTurnAfterPass(room, player);
@@ -2424,6 +2422,7 @@ export function resolveAngelfish(
         `${advance.normalNotification?.message ?? ''}${takenMsg}`,
         takenMsg ? 'duo' : 'info'
       ),
+    soundEvents: advance.endedNotification ? buildOutcomeSoundEvents(room) : undefined,
   };
 }
 
@@ -2466,7 +2465,7 @@ export function resolveCrab(
   player.lastActionNotice = `Took a card from Discard Pile ${effectivePile}: ${taken.color} ${taken.label}!`;
 
   const mermaidWin = checkFourMermaids(room, player);
-  if (mermaidWin) return { ok: true, notification: mermaidWin };
+  if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
   room.turnPhase = 'PLAY';
   return {
@@ -2588,10 +2587,10 @@ export function resolveLobster(
   player.lastActionNotice = `🦞 Took ${kept.color} ${kept.label}! Returned ${returnedCount} card${returnedCount === 1 ? '' : 's'} & shuffled deck.`;
 
   const mermaidWin = checkFourMermaids(room, player);
-  if (mermaidWin) return { ok: true, notification: mermaidWin };
+  if (mermaidWin) return { ok: true, notification: mermaidWin, soundEvents: buildOutcomeSoundEvents(room) };
 
   if (room.deck.length === 0) {
-    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null) };
+    return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: buildOutcomeSoundEvents(room) };
   }
 
   room.turnPhase = 'PLAY';
@@ -2660,11 +2659,13 @@ export function handleTurnTimeout(room: RoomState): ActionResult {
   const player = getCurrentPlayer(room);
   if (!player) return { ok: false, error: 'No active player.' };
   room.turnDeadlineAt = null;
+  room.extraTurnPending = false;
 
   if (room.turnPhase === 'DRAW') {
     if (room.deck.length === 0) {
       return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
     }
+    player.jellyfishRestricted = false;
     const drawn = room.deck.pop()!;
     player.hand.push(drawn);
     player.lastActionNotice = `⏰ Time's up! Auto-drew ${drawn.color} ${drawn.label} and passed.`;
@@ -2687,6 +2688,9 @@ export function handleTurnTimeout(room: RoomState): ActionResult {
     const mermaidWin = checkFourMermaids(room, player);
     if (mermaidWin) {
       return { ok: true, notification: mermaidWin, soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
+    }
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
     }
   } else if (room.turnPhase === 'LOBSTER_PICK_CARD' && room.pendingLobsterChoices.length > 0) {
     room.deck = shuffleDeck([...room.deck, ...room.pendingLobsterChoices]);
@@ -2901,7 +2905,7 @@ export function getPrivatePlayerState(room: RoomState, playerId: string): Privat
   const waterRodeoActive = playerHasEvent(room, player, 'water_rodeo');
   const canActivateCoralReef =
     isMyTurn &&
-    room.turnPhase === 'PLAY' &&
+    (room.turnPhase === 'DRAW' || room.turnPhase === 'PLAY') &&
     playerHasEvent(room, player, 'coral_reef') &&
     player.coralShieldCard === null &&
     player.hand.some((c) => c.type === 'shell');

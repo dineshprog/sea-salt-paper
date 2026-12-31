@@ -88,8 +88,6 @@ export interface GameModifiers {
   turbo20: boolean;
   lowCall5: boolean;
   doubleSharks: boolean;
-  mermaidRush3: boolean;
-  extraStarfish: boolean;
   secretBounties: boolean;
   blitzSeconds: BlitzSeconds;
   suddenDeathMode: SuddenDeathMode;
@@ -100,8 +98,6 @@ export const DEFAULT_GAME_MODIFIERS: GameModifiers = {
   turbo20: false,
   lowCall5: false,
   doubleSharks: false,
-  mermaidRush3: false,
-  extraStarfish: false,
   secretBounties: false,
   blitzSeconds: 0,
   suddenDeathMode: 'off',

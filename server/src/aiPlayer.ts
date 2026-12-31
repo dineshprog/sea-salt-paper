@@ -85,7 +85,7 @@ function evaluateCardGain(
 
   // Mermaids are hugely valuable (and enable instant win!)
   if (candidate.type === 'mermaid') {
-    const needed = room.modifiers.mermaidRush3 || hasEvent(room, player, 'dance_of_mermaids') ? 3 : 4;
+    const needed = hasEvent(room, player, 'dance_of_mermaids') ? 3 : 4;
     const owned = baseHand.filter((c) => c.type === 'mermaid').length;
     value += owned + 1 >= needed ? 100 : 4.5;
   }

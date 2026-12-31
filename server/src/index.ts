@@ -649,6 +649,21 @@ io.on('connection', (socket) => {
     }
     clearAiTimer(room.roomCode);
     clearBlitzTimer(room.roomCode);
+    if (room.status === 'GAME_END' && room.tournament?.active && !room.tournament.championIds.length) {
+      if (room.tournament.draftPending) {
+        ack?.({ ok: false, error: 'Pick a drafted rule for the next game first.' });
+        return;
+      }
+      room.tournament.gameNumber += 1;
+      const result = restartGame(room, undefined, undefined, undefined, true);
+      if (!result.ok) {
+        ack?.({ ok: false, error: result.error });
+        return;
+      }
+      emitRoomSync(room, result.notification, result.soundEvents, result.banter);
+      ack?.({ ok: true });
+      return;
+    }
     const result = room.status === 'GAME_END' ? restartGame(room) : startNextRound(room);
     if (!result.ok) {
       ack?.({ ok: false, error: result.error });

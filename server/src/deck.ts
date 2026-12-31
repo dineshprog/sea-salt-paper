@@ -201,20 +201,9 @@ const DOUBLE_SHARKS_SPEC: DeckEntry[] = [
   },
 ];
 
-const EXTRA_STARFISH_SPEC: DeckEntry[] = [
-  {
-    type: 'starfish',
-    category: 'special',
-    label: 'Starfish',
-    colors: ['Yellow', 'Light Blue'],
-    expansion: 'extra_salt',
-  },
-];
-
 export interface CreateDeckOptions {
   extraSalt?: boolean;
   doubleSharks?: boolean;
-  extraStarfish?: boolean;
 }
 
 export function createDeck(options?: CreateDeckOptions): Card[] {
@@ -239,7 +228,6 @@ export function createDeck(options?: CreateDeckOptions): Card[] {
   pushEntries(DECK_SPEC);
   if (options?.extraSalt) pushEntries(EXTRA_SALT_SPEC);
   if (options?.doubleSharks) pushEntries(DOUBLE_SHARKS_SPEC, '-bonus');
-  if (options?.extraStarfish) pushEntries(EXTRA_STARFISH_SPEC, '-bonus');
   return cards;
 }
 
