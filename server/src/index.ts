@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
+import QRCode from 'qrcode';
 import { Server, Socket } from 'socket.io';
 import { runSingleAiStep } from './aiPlayer.js';
 import {
@@ -37,6 +38,7 @@ import {
   startGame,
   startNextRound,
 } from './gameEngine.js';
+import { attachSplendorSocket } from './splendorSocket.js';
 import { BanterMessage, PileId, SoundEvent } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -134,6 +136,31 @@ app.get('/api/network', (_req, res) => {
   });
 });
 
+app.get('/api/qr.svg', async (req, res) => {
+  const data = typeof req.query.data === 'string' ? req.query.data.trim() : '';
+  if (!data || data.length > 512) {
+    res.status(400).send('Invalid QR data.');
+    return;
+  }
+  try {
+    const svg = await QRCode.toString(data, {
+      type: 'svg',
+      margin: 2,
+      width: 220,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    });
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(svg);
+  } catch {
+    res.status(500).send('Could not generate QR code.');
+  }
+});
+
 app.get('/api/rooms/:code', (req, res) => {
   const code = req.params.code.toUpperCase();
   const room = rooms.get(code);
@@ -150,10 +177,32 @@ app.get('/api/rooms/:code', (req, res) => {
   });
 });
 
+const splendorRootPath = path.resolve(__dirname, '../../games/splendor');
+if (fs.existsSync(splendorRootPath)) {
+  app.use('/splendor/local', (_req, res) => {
+    res.redirect(302, '/splendor/');
+  });
+  app.use('/splendor', (req, res, next) => {
+    const qIdx = req.originalUrl.indexOf('?');
+    const pathname = qIdx === -1 ? req.originalUrl : req.originalUrl.slice(0, qIdx);
+    if (pathname === '/splendor') {
+      const qs = qIdx === -1 ? '' : req.originalUrl.slice(qIdx);
+      res.redirect(302, `/splendor/${qs}`);
+      return;
+    }
+    next();
+  });
+  app.use('/splendor', express.static(splendorRootPath));
+}
+
 if (isProdStatic) {
   app.use(express.static(clientDistPath));
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
+    if (
+      req.path.startsWith('/api') ||
+      req.path.startsWith('/socket.io') ||
+      req.path.startsWith('/splendor')
+    ) {
       next();
       return;
     }
@@ -172,6 +221,8 @@ const io = new Server(server, {
   pingInterval: 25000,
   pingTimeout: 60000,
 });
+
+attachSplendorSocket(io, getJoinBaseUrl);
 
 const rooms = new Map<string, RoomState>();
 const socketMeta = new Map<string, { roomCode: string; role: 'host' | 'player'; playerId?: string }>();

@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Monitor, Smartphone, ArrowRight, BookOpen, ChevronDown } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Monitor, Smartphone, ArrowRight, BookOpen, ChevronDown } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card } from '../components/Card';
 import { Card as CardType } from '../types';
@@ -28,6 +28,15 @@ export function Home() {
   return (
     <main className="min-h-[100dvh] ocean-felt flex flex-col items-center justify-center px-4 py-8 sm:py-12">
       <div className="w-full max-w-4xl">
+        <div className="mb-4">
+          <Link
+            to="/"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-1.5 text-sm font-bold text-sky-100 hover:bg-white/15"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            All Games
+          </Link>
+        </div>
         {/* Hero Origami Title */}
         <header className="text-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-sky-300/30 bg-sky-400/15 px-4 py-1.5 text-xs font-bold uppercase tracking-[0.2em] text-sky-200">
