@@ -1655,7 +1655,7 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
         ),
       soundEvents: advance.endedNotification
         ? buildOutcomeSoundEvents(room)
-        : [{ target: 'room', sound: 'card_draw_deck' }],
+        : undefined,
       banter: stungLine ? [stungLine] : undefined,
     };
   }
@@ -1679,7 +1679,6 @@ export function drawFromDeck(room: RoomState, playerId: string): ActionResult {
   return {
     ok: true,
     notification: makeNotification(room, `${player.avatar} ${player.name} is drawing 2 cards from the deck...`, 'info'),
-    soundEvents: [{ target: 'room', sound: 'card_draw_deck' }],
     banter: drawLine ? [drawLine] : undefined,
   };
 }

@@ -211,7 +211,6 @@ export interface MatchReceipt {
 }
 
 export type SoundKind =
-  | 'card_draw_deck'
   | 'card_keep'
   | 'card_pick_discard'
   | 'duo_crab'

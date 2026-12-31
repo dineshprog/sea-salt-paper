@@ -194,14 +194,6 @@ export function playSound(kind: SoundKind): void {
   const now = ctx.currentTime;
 
   switch (kind) {
-    case 'card_draw_deck':
-      // Crisp double paper riffle (drawing 2 cards from deck)
-      playNoiseBurst(ctx, now, 0.07, 2600, 1200, 0.14, 'bandpass');
-      playTone(ctx, now + 0.01, 0.06, 360, 440, 'triangle', 0.05);
-      playNoiseBurst(ctx, now + 0.09, 0.08, 3000, 1400, 0.15, 'bandpass');
-      playTone(ctx, now + 0.1, 0.07, 420, 520, 'triangle', 0.05);
-      return;
-
     case 'card_keep':
       // Soft paper tuck + bright droplet chime (keeping chosen card)
       playNoiseBurst(ctx, now, 0.09, 1700, 750, 0.13, 'bandpass');
