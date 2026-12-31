@@ -72,23 +72,50 @@ const LOCAL_IP = getLocalIPv4();
 const clientDistPath = path.resolve(__dirname, '../../client/dist');
 const isProdStatic = process.env.NODE_ENV !== 'development' && fs.existsSync(clientDistPath);
 
+function firstHeaderValue(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw?.split(',')[0]?.trim() || undefined;
+}
+
+function normalizeJoinOrigin(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const port = parsed.port ? `:${parsed.port}` : '';
+    const host =
+      parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'
+        ? LOCAL_IP
+        : parsed.hostname;
+    return `${parsed.protocol}//${host}${port}`;
+  } catch {
+    return null;
+  }
+}
+
 function getJoinBaseUrl(socket?: Socket): string {
   if (process.env.PUBLIC_URL) {
     return process.env.PUBLIC_URL.replace(/\/+$/, '');
   }
-  const origin = socket?.handshake.headers.origin;
+  if (process.env.RENDER_EXTERNAL_URL) {
+    return process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '');
+  }
+  const headers = socket?.handshake.headers;
+  // Browsers omit Origin on same-origin GET polling requests, so fall back to Referer and proxy Host headers.
+  const origin = firstHeaderValue(headers?.origin);
   if (origin) {
-    try {
-      const parsed = new URL(origin);
-      const port = parsed.port ? `:${parsed.port}` : '';
-      const host =
-        parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'
-          ? LOCAL_IP
-          : parsed.hostname;
-      return `${parsed.protocol}//${host}${port}`;
-    } catch {
-      // ignore invalid origin
-    }
+    const normalized = normalizeJoinOrigin(origin);
+    if (normalized) return normalized;
+  }
+  const referer = firstHeaderValue(headers?.referer);
+  if (referer) {
+    const normalized = normalizeJoinOrigin(referer);
+    if (normalized) return normalized;
+  }
+  const forwardedHost =
+    firstHeaderValue(headers?.['x-forwarded-host']) ?? firstHeaderValue(headers?.host);
+  if (forwardedHost) {
+    const proto = firstHeaderValue(headers?.['x-forwarded-proto']) ?? 'http';
+    const normalized = normalizeJoinOrigin(`${proto}://${forwardedHost}`);
+    if (normalized) return normalized;
   }
   const port = isProdStatic ? PORT : CLIENT_PORT;
   return `http://${LOCAL_IP}:${port}`;
