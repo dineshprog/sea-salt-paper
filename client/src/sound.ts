@@ -339,5 +339,52 @@ export function playSound(kind: SoundKind): void {
       playTone(ctx, now + 0.48, 0.22, 277.2, 272, 'sawtooth', 0.13); // Db4
       playTone(ctx, now + 0.72, 0.52, 261.6, 238, 'sawtooth', 0.14); // C4 sad slide
       return;
+
+    case 'blitz_tick':
+      // Rising tense heartbeat thump for final 5 seconds of shot clock
+      playTone(ctx, now, 0.085, 86, 48, 'sine', 0.22);
+      playTone(ctx, now + 0.11, 0.075, 118, 62, 'triangle', 0.16);
+      playTone(ctx, now + 0.02, 0.05, 880, 920, 'sine', 0.05);
+      return;
+
+    case 'blitz_buzzer':
+      // Game-show shot-clock buzzer when turn timer expires
+      playTone(ctx, now, 0.34, 185, 178, 'sawtooth', 0.22);
+      playTone(ctx, now, 0.34, 196, 188, 'square', 0.11);
+      playTone(ctx, now + 0.36, 0.28, 156, 142, 'sawtooth', 0.19);
+      return;
+
+    case 'sudden_death':
+      // Dramatic storm gong + low brass alarm for Sudden Death Overtime
+      playNoiseBurst(ctx, now, 0.75, 820, 140, 0.18, 'bandpass');
+      playTone(ctx, now, 1.15, 73.4, 65.4, 'sawtooth', 0.24); // D2 -> C2 ominous brass
+      playTone(ctx, now + 0.05, 1.0, 110, 98, 'triangle', 0.18); // A2 -> G2 fifth
+      playTone(ctx, now + 0.28, 0.35, 220, 207.6, 'sawtooth', 0.16);
+      playTone(ctx, now + 0.56, 0.75, 146.8, 138.6, 'sawtooth', 0.2);
+      return;
+
+    case 'streak_unlock':
+      // Punchy arcade power-up chime when unlocking a streak badge
+      playTone(ctx, now, 0.08, 659.3, 659.3, 'triangle', 0.13);
+      playTone(ctx, now + 0.07, 0.08, 880, 880, 'triangle', 0.14);
+      playTone(ctx, now + 0.14, 0.22, 1318.5, 1396.9, 'sine', 0.15);
+      return;
+
+    case 'tournament_win':
+      // Grand double brass trumpet + shimmering championship chord!
+      playTrumpetNote(ctx, now + 0.0, 0.1, 523.25, 0.16);
+      playTrumpetNote(ctx, now + 0.11, 0.1, 659.25, 0.16);
+      playTrumpetNote(ctx, now + 0.22, 0.1, 783.99, 0.17);
+      playTrumpetNote(ctx, now + 0.33, 0.22, 1046.5, 0.2);
+      playTrumpetNote(ctx, now + 0.58, 0.12, 880, 0.18); // A5 regal lift
+      playTrumpetNote(ctx, now + 0.71, 0.12, 987.77, 0.19); // B5
+      playTrumpetNote(ctx, now + 0.86, 1.35, 1046.5, 0.22, true); // C6 grand hold
+      playTrumpetNote(ctx, now + 0.86, 1.3, 783.99, 0.14, true); // G5
+      playTrumpetNote(ctx, now + 0.86, 1.25, 659.25, 0.12, true); // E5
+      playTrumpetNote(ctx, now + 0.86, 1.25, 523.25, 0.12); // C5
+      playTrumpetNote(ctx, now + 0.86, 1.2, 261.63, 0.13); // C4 bass
+      playTone(ctx, now + 1.0, 0.9, 1567.98, 1567.98, 'sine', 0.07);
+      playTone(ctx, now + 1.15, 0.85, 2093, 2093, 'sine', 0.05);
+      return;
   }
 }

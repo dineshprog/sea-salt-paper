@@ -14,6 +14,7 @@ import {
   QrCode,
   RotateCcw,
   Sparkles,
+  Timer,
   Trophy,
   Users,
   Volume2,
@@ -25,7 +26,14 @@ import {
 } from 'lucide-react';
 import { socket } from '../socket';
 import { bindAudioUnlock, isSoundMuted, playSound, setSoundMuted } from '../sound';
-import { getActiveModifiers, getExpectedDeckSize, SPICY_MODIFIERS } from '../modifiers';
+import {
+  BLITZ_OPTIONS,
+  getActiveModifiers,
+  getExpectedDeckSize,
+  getStreakBadgeClass,
+  SPICY_MODIFIERS,
+  SUDDEN_DEATH_OPTIONS,
+} from '../modifiers';
 import {
   BanterMessage,
   GameModifiers,
@@ -34,6 +42,7 @@ import {
   PublicPlayer,
   SoundKind,
 } from '../types';
+import { BlitzClock } from '../components/BlitzClock';
 import { Card, CardBack } from '../components/Card';
 import { NewGameModal } from '../components/NewGameModal';
 import { QRJoinModal } from '../components/QRJoinModal';
@@ -47,6 +56,8 @@ function PlayerZone({
   isLastChanceCaller,
   turnPhaseLabel,
   banterText,
+  tournamentWins,
+  isSuddenDeathContender,
 }: {
   player: PublicPlayer;
   isCurrentTurn: boolean;
@@ -54,6 +65,8 @@ function PlayerZone({
   isLastChanceCaller: boolean;
   turnPhaseLabel: string | null;
   banterText?: string | null;
+  tournamentWins?: number;
+  isSuddenDeathContender?: boolean;
 }) {
   const progress = Math.min(100, Math.round((player.score / targetScore) * 100));
   const backCount = Math.min(player.cardCount, 9);
@@ -133,7 +146,31 @@ function PlayerZone({
                   {turnPhaseLabel ?? 'TURN'}
                 </span>
               )}
+              {isSuddenDeathContender && (
+                <span className="rounded-md bg-red-500 px-1.5 py-0.5 text-[10px] font-black uppercase text-white shadow">
+                  💣 OT
+                </span>
+              )}
+              {typeof tournamentWins === 'number' && tournamentWins > 0 && (
+                <span className="rounded-md bg-yellow-400/25 px-1.5 py-0.5 text-[10px] font-black text-yellow-200 ring-1 ring-yellow-300/45">
+                  🏆×{tournamentWins}
+                </span>
+              )}
             </div>
+            {player.streaks?.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {player.streaks.map((badge) => (
+                  <span
+                    key={badge.id}
+                    title={badge.description}
+                    className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide ring-1 ${getStreakBadgeClass(badge.tone)}`}
+                  >
+                    <span aria-hidden="true">{badge.emoji}</span>
+                    {badge.title}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="mt-0.5 flex items-center gap-2 text-xs font-semibold text-sky-200/85">
               <span>{player.cardCount} card{player.cardCount === 1 ? '' : 's'} in hand</span>
               <span>•</span>
@@ -366,6 +403,12 @@ export function HostBoard() {
     });
   };
 
+  const handleDraftRule = (optionId: string) => {
+    socket.emit('host:draftRule', { optionId }, (res: { ok: boolean; error?: string }) => {
+      if (!res?.ok) setError(res?.error ?? 'Failed to apply drafted rule.');
+    });
+  };
+
   const handleAddBot = () => {
     socket.emit('host:addBot', (res: { ok: boolean; error?: string }) => {
       if (!res?.ok) setError(res?.error ?? 'Failed to add AI player.');
@@ -474,6 +517,50 @@ export function HostBoard() {
               </div>
               <div className="font-display text-6xl font-bold tracking-[0.22em] text-amber-300 drop-shadow">
                 {state.roomCode}
+              </div>
+              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-white/10 pt-2.5">
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-200">
+                    <Timer className="h-3.5 w-3.5" /> Blitz Shot Clock
+                  </div>
+                  <div className="flex gap-1">
+                    {BLITZ_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { blitzSeconds: opt.value } })}
+                        className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.blitzSeconds === opt.value
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-rose-200">
+                    <Flame className="h-3.5 w-3.5" /> Sudden Death OT
+                  </div>
+                  <div className="flex gap-1">
+                    {SUDDEN_DEATH_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { suddenDeathMode: opt.value } })}
+                        className={`flex-1 rounded-lg px-1.5 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.suddenDeathMode === opt.value
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -643,6 +730,50 @@ export function HostBoard() {
                   </span>
                 </label>
               </div>
+              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-white/10 pt-2.5">
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-200">
+                    <Timer className="h-3.5 w-3.5" /> Blitz Shot Clock
+                  </div>
+                  <div className="flex gap-1">
+                    {BLITZ_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { blitzSeconds: opt.value } })}
+                        className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.blitzSeconds === opt.value
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-rose-200">
+                    <Flame className="h-3.5 w-3.5" /> Sudden Death OT
+                  </div>
+                  <div className="flex gap-1">
+                    {SUDDEN_DEATH_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { suddenDeathMode: opt.value } })}
+                        className={`flex-1 rounded-lg px-1.5 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.suddenDeathMode === opt.value
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Spicy Modifiers */}
@@ -698,6 +829,50 @@ export function HostBoard() {
                   );
                 })}
               </div>
+              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-white/10 pt-2.5">
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-200">
+                    <Timer className="h-3.5 w-3.5" /> Blitz Shot Clock
+                  </div>
+                  <div className="flex gap-1">
+                    {BLITZ_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { blitzSeconds: opt.value } })}
+                        className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.blitzSeconds === opt.value
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/35 p-2">
+                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-rose-200">
+                    <Flame className="h-3.5 w-3.5" /> Sudden Death OT
+                  </div>
+                  <div className="flex gap-1">
+                    {SUDDEN_DEATH_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleToggleOptions({ modifiers: { suddenDeathMode: opt.value } })}
+                        className={`flex-1 rounded-lg px-1.5 py-1 text-[11px] font-bold transition ${
+                          state.modifiers.suddenDeathMode === opt.value
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-white/5 text-sky-100 hover:bg-white/10'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
             {error && (
@@ -736,7 +911,11 @@ export function HostBoard() {
   const phaseLabel = state.turnPhase ? PHASE_BADGE[state.turnPhase] ?? state.turnPhase : null;
 
   return (
-    <main className="min-h-[100dvh] ocean-felt flex flex-col justify-between gap-4 px-4 py-4 sm:px-7 sm:py-5">
+    <main
+      className={`min-h-[100dvh] flex flex-col justify-between gap-4 px-4 py-4 sm:px-7 sm:py-5 transition-colors duration-700 ${
+        state.suddenDeathActive ? 'sudden-death-felt' : 'ocean-felt'
+      }`}
+    >
       {/* Top Bar */}
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -745,8 +924,13 @@ export function HostBoard() {
             <span className="text-sky-300">Paper</span>
           </div>
           <span className="rounded-xl bg-white/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-sky-200">
-            Round {state.roundNumber} • First to {state.targetScore}
+            {state.tournament?.active ? `G${state.tournament.gameNumber} • ` : ''}Round {state.roundNumber} • First to {state.targetScore}
           </span>
+          {state.suddenDeathActive && (
+            <span className="animate-pulse-gentle rounded-xl bg-red-600/90 px-2.5 py-1 text-xs font-black uppercase tracking-wider text-amber-200 ring-1 ring-red-300/70 shadow-lg">
+              💣 Sudden Death OT
+            </span>
+          )}
           {state.extraSalt && (
             <span className="rounded-xl bg-amber-400/20 px-2.5 py-1 text-xs font-black uppercase tracking-wider text-amber-200 ring-1 ring-amber-300/40">
               Extra Salt
@@ -768,7 +952,7 @@ export function HostBoard() {
         </div>
 
         {/* Active Turn Banner */}
-        <div className="order-3 w-full sm:order-2 sm:w-auto flex items-center justify-center">
+        <div className="order-3 w-full sm:order-2 sm:w-auto flex flex-wrap items-center justify-center gap-2">
           {state.lastChanceCallerId ? (
             <div className="animate-pulse-gentle inline-flex items-center gap-2 rounded-2xl border border-rose-300/70 bg-rose-600/85 px-5 py-2 font-display text-lg font-bold text-white shadow-lg">
               <AlertTriangle className="h-5 w-5 text-amber-200" />
@@ -790,6 +974,13 @@ export function HostBoard() {
               )}
             </div>
           ) : null}
+          {state.modifiers.blitzSeconds > 0 && state.turnDeadlineAt && (
+            <BlitzClock
+              deadlineAt={state.turnDeadlineAt}
+              totalSeconds={state.modifiers.blitzSeconds}
+              playAudio={true}
+            />
+          )}
         </div>
 
         {/* Room Code / QR / Scoreboard / Sound / New Game buttons */}
@@ -848,6 +1039,8 @@ export function HostBoard() {
             isLastChanceCaller={p.id === state.lastChanceCallerId}
             turnPhaseLabel={phaseLabel}
             banterText={banterByPlayer[p.id]?.text ?? null}
+            tournamentWins={state.tournament?.active ? state.tournament.winsByPlayer[p.id] ?? 0 : undefined}
+            isSuddenDeathContender={state.suddenDeathActive && state.suddenDeathContenderIds.includes(p.id)}
           />
         ))}
       </section>
@@ -1018,6 +1211,8 @@ export function HostBoard() {
               isLastChanceCaller={p.id === state.lastChanceCallerId}
               turnPhaseLabel={phaseLabel}
               banterText={banterByPlayer[p.id]?.text ?? null}
+              tournamentWins={state.tournament?.active ? state.tournament.winsByPlayer[p.id] ?? 0 : undefined}
+              isSuddenDeathContender={state.suddenDeathActive && state.suddenDeathContenderIds.includes(p.id)}
             />
           ))}
         </section>
@@ -1037,6 +1232,7 @@ export function HostBoard() {
         isGameEnd={state.status === 'GAME_END'}
         summary={state.roundSummary}
         matchReceipt={state.matchReceipt}
+        tournament={state.tournament}
         targetScore={state.targetScore}
         extraSalt={state.extraSalt}
         extraPepper={state.extraPepper}
@@ -1046,6 +1242,7 @@ export function HostBoard() {
         onNextRound={handleNextRound}
         onOpenNewGame={() => setNewGameOpen(true)}
         onOpenScoreboard={() => setScoreboardOpen(true)}
+        onDraftRule={handleDraftRule}
       />
 
       {/* Mid-game Restart / New Game + Expansion Modal */}

@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { socket } from '../socket';
 import { bindAudioUnlock, isSoundMuted, playSound, setSoundMuted } from '../sound';
-import { getActiveModifiers } from '../modifiers';
+import { getActiveModifiers, getStreakBadgeClass } from '../modifiers';
 import {
   BanterMessage,
   Card as CardType,
@@ -29,6 +29,7 @@ import {
   canPairAsDuo,
   canPlayAsStarfishTrio,
 } from '../types';
+import { BlitzClock } from '../components/BlitzClock';
 import { Card, CardBack } from '../components/Card';
 import { RoomScoreboardModal } from '../components/RoomScoreboardModal';
 import { ScoreModal } from '../components/ScoreModal';
@@ -551,6 +552,19 @@ export function PlayerHand() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {state.suddenDeathActive && (
+              <span className="animate-pulse-gentle rounded-lg bg-red-600/90 px-2 py-1 text-[10px] font-black uppercase text-amber-200 ring-1 ring-red-300/60">
+                💣 OT
+              </span>
+            )}
+            {state.modifiers.blitzSeconds > 0 && state.turnDeadlineAt && state.isMyTurn && (
+              <BlitzClock
+                deadlineAt={state.turnDeadlineAt}
+                totalSeconds={state.modifiers.blitzSeconds}
+                playAudio={true}
+                compact={true}
+              />
+            )}
             <button
               type="button"
               onClick={toggleMute}
@@ -662,6 +676,42 @@ export function PlayerHand() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Private Secret Bounty Mission (only visible to this player!) */}
+        {state.secretBounty && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-indigo-300/45 bg-indigo-950/65 px-3 py-2 text-xs text-indigo-100 shadow-lg">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-lg shrink-0" aria-hidden="true">{state.secretBounty.emoji}</span>
+              <div className="min-w-0">
+                <div className="font-black uppercase tracking-wider text-[9px] text-indigo-300">
+                  Secret Bounty • Keep Hidden!
+                </div>
+                <div className="font-bold text-white leading-tight truncate">
+                  {state.secretBounty.title}: <span className="font-normal text-indigo-100">{state.secretBounty.description}</span>
+                </div>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-lg bg-amber-400/25 px-2 py-0.5 font-display text-xs font-black text-amber-200">
+              +{state.secretBounty.bonus}
+            </span>
+          </div>
+        )}
+
+        {/* Active Streak Badges */}
+        {state.streaks?.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {state.streaks.map((badge) => (
+              <span
+                key={badge.id}
+                title={badge.description}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-black uppercase ring-1 ${getStreakBadgeClass(badge.tone)}`}
+              >
+                <span aria-hidden="true">{badge.emoji}</span>
+                {badge.title}
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Active Extra Pepper Event Chips */}
         {state.extraPepper && (state.activeRoundEvent || state.personalEvent) && (
@@ -1537,12 +1587,15 @@ export function PlayerHand() {
         isGameEnd={state.status === 'GAME_END'}
         summary={state.roundSummary}
         matchReceipt={state.matchReceipt}
+        tournament={state.tournament}
+        currentPlayerId={state.playerId}
         targetScore={state.targetScore}
         extraSalt={state.extraSalt}
         extraPepper={state.extraPepper}
         modifiers={state.modifiers}
         isHost={false}
         onOpenScoreboard={() => setScoreboardOpen(true)}
+        onDraftRule={(optionId) => emitAction('player:draftRule', { optionId })}
       />
 
       {/* Room Leaderboard Modal */}

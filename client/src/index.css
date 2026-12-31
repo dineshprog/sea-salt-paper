@@ -272,3 +272,16 @@ dialog[open] {
   bottom: -5px;
   transform: rotate(180deg);
 }
+
+/* Dramatic dimmed crimson-gold storm lighting for Sudden Death Overtime */
+.sudden-death-felt {
+  background-image:
+    radial-gradient(circle at 50% 40%, rgba(220, 38, 38, 0.28) 0%, rgba(69, 10, 10, 0.45) 55%, rgba(2, 6, 23, 0.88) 100%),
+    repeating-linear-gradient(
+      135deg,
+      rgba(248, 113, 113, 0.035) 0px,
+      rgba(248, 113, 113, 0.035) 1px,
+      transparent 1px,
+      transparent 26px
+    );
+}

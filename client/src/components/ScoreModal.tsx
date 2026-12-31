@@ -1,15 +1,23 @@
 import { useEffect, useRef } from 'react';
 import { Trophy, Sparkles, Waves, Play, RotateCcw, ListOrdered } from 'lucide-react';
 import { getActiveModifiers } from '../modifiers';
-import { GameModifiers, MatchReceipt as MatchReceiptData, RoundSummary } from '../types';
+import {
+  GameModifiers,
+  MatchReceipt as MatchReceiptData,
+  RoundSummary,
+  TournamentState,
+} from '../types';
 import { Card } from './Card';
 import { MatchReceipt } from './MatchReceipt';
+import { TournamentDraftPanel } from './TournamentDraftPanel';
 
 interface ScoreModalProps {
   open: boolean;
   isGameEnd: boolean;
   summary: RoundSummary | null;
   matchReceipt?: MatchReceiptData | null;
+  tournament?: TournamentState | null;
+  currentPlayerId?: string;
   targetScore: number;
   extraSalt?: boolean;
   extraPepper?: boolean;
@@ -19,6 +27,7 @@ interface ScoreModalProps {
   onNextRound?: () => void;
   onOpenNewGame?: () => void;
   onOpenScoreboard?: () => void;
+  onDraftRule?: (optionId: string) => void;
   onClose?: () => void;
 }
 
@@ -34,6 +43,8 @@ export function ScoreModal({
   isGameEnd,
   summary,
   matchReceipt,
+  tournament,
+  currentPlayerId,
   targetScore,
   extraSalt = false,
   extraPepper = false,
@@ -43,6 +54,7 @@ export function ScoreModal({
   onNextRound,
   onOpenNewGame,
   onOpenScoreboard,
+  onDraftRule,
   onClose,
 }: ScoreModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -151,7 +163,7 @@ export function ScoreModal({
                 New Game
               </button>
             )}
-            {isHost && onNextRound && (
+            {isHost && onNextRound && !(isGameEnd && tournament?.draftPending) && (
               <button
                 type="button"
                 onClick={onNextRound}
@@ -161,7 +173,12 @@ export function ScoreModal({
                 {isGameEnd ? (
                   <>
                     <RotateCcw className="h-5 w-5" />
-                    Play Again
+                    {tournament?.championIds.length ? 'New Tournament' : 'Play Again'}
+                  </>
+                ) : summary.suddenDeathTriggered ? (
+                  <>
+                    <Play className="h-5 w-5" />
+                    Start Sudden Death!
                   </>
                 ) : (
                   <>
@@ -174,6 +191,12 @@ export function ScoreModal({
           </div>
         </header>
 
+        {summary.suddenDeathTriggered && (
+          <div className="mt-4 rounded-2xl border border-red-400/70 bg-gradient-to-r from-red-900/80 via-rose-800/80 to-amber-900/70 px-4 py-3 text-center font-display text-lg font-bold text-amber-200 shadow-lg">
+            💣 SUDDEN DEATH OVERTIME TRIGGERED! Next round winner takes the crown!
+          </div>
+        )}
+
         {summary.eventOutcome && (
           <div className="mt-4 rounded-xl border border-rose-300/40 bg-rose-500/15 px-4 py-2.5 text-sm font-semibold text-rose-100">
             🌶️ {summary.eventOutcome}
@@ -184,6 +207,16 @@ export function ScoreModal({
           <div className="mt-4 rounded-xl border border-rose-400/50 bg-rose-500/20 px-4 py-2.5 text-sm font-semibold text-rose-100">
             {error}
           </div>
+        )}
+
+        {isGameEnd && tournament?.active && (
+          <TournamentDraftPanel
+            tournament={tournament}
+            players={summary.players}
+            isHost={isHost}
+            currentPlayerId={currentPlayerId}
+            onDraftRule={onDraftRule}
+          />
         )}
 
         {isGameEnd && matchReceipt && <MatchReceipt receipt={matchReceipt} />}
@@ -313,6 +346,29 @@ export function ScoreModal({
                     </span>
                   )}
                 </div>
+
+                {p.bounty && (
+                  <div
+                    className={`mt-2.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                      p.bounty.completed
+                        ? 'border-emerald-300/60 bg-emerald-500/20 text-emerald-100'
+                        : 'border-white/10 bg-slate-950/35 text-slate-300'
+                    }`}
+                  >
+                    <span className="min-w-0 truncate">
+                      {p.bounty.emoji} <strong>{p.bounty.title}:</strong> {p.bounty.description}
+                    </span>
+                    <span className="shrink-0 font-black uppercase text-[10px]">
+                      {p.bounty.voided
+                        ? 'Void'
+                        : p.bounty.completed
+                          ? p.bountyBonus && p.bountyBonus > 0
+                            ? `+${p.bountyBonus} ✓`
+                            : 'Done ✓'
+                          : 'Missed'}
+                    </span>
+                  </div>
+                )}
 
                 {/* Revealed cards */}
                 {(p.hand.length > 0 || p.playedDuos.length > 0) && (

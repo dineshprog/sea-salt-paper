@@ -14,12 +14,14 @@ import {
   addBotPlayer,
   createRoom,
   disconnectPlayerSocket,
+  draftTournamentRule,
   drawFromDeck,
   drawFromDiscard,
   endTurn,
   generateRoomCode,
   getPrivatePlayerState,
   getPublicGameState,
+  handleTurnTimeout,
   joinOrReconnectPlayer,
   keepDrawnCard,
   playDuo,
@@ -51,6 +53,10 @@ const DRAMATIC_SOUNDS = new Set([
   'stop_call',
   'winner',
   'trumpet_win',
+  'tournament_win',
+  'sudden_death',
+  'blitz_buzzer',
+  'streak_unlock',
   'loser',
 ]);
 
@@ -240,6 +246,32 @@ attachSplendorSocket(io, getJoinBaseUrl);
 const rooms = new Map<string, RoomState>();
 const socketMeta = new Map<string, { roomCode: string; role: 'host' | 'player'; playerId?: string }>();
 const aiTimers = new Map<string, NodeJS.Timeout>();
+const blitzTimers = new Map<string, NodeJS.Timeout>();
+
+function clearBlitzTimer(roomCode: string) {
+  const timer = blitzTimers.get(roomCode);
+  if (timer) {
+    clearTimeout(timer);
+    blitzTimers.delete(roomCode);
+  }
+}
+
+function scheduleBlitzIfNeeded(room: RoomState) {
+  clearBlitzTimer(room.roomCode);
+  if (room.status !== 'PLAYING' || !room.turnDeadlineAt) return;
+  const delay = Math.max(50, room.turnDeadlineAt - Date.now());
+  const expectedDeadline = room.turnDeadlineAt;
+  const timer = setTimeout(() => {
+    blitzTimers.delete(room.roomCode);
+    const liveRoom = rooms.get(room.roomCode);
+    if (!liveRoom || liveRoom.status !== 'PLAYING') return;
+    if (liveRoom.turnDeadlineAt !== expectedDeadline) return;
+    const result = handleTurnTimeout(liveRoom);
+    if (!result.ok) return;
+    emitRoomSync(liveRoom, result.notification, result.soundEvents);
+  }, delay);
+  blitzTimers.set(room.roomCode, timer);
+}
 
 function clearAiTimer(roomCode: string) {
   const timer = aiTimers.get(roomCode);
@@ -359,6 +391,7 @@ function emitRoomSync(
   emitSoundEvents(room, soundEvents);
   emitBanter(room.roomCode, banter);
   scheduleAiIfNeeded(room, aiDelayMs);
+  scheduleBlitzIfNeeded(room);
 }
 
 // Cleanup idle rooms after 6 hours
@@ -367,6 +400,7 @@ setInterval(() => {
   for (const [code, room] of rooms.entries()) {
     if (room.lastActivityAt < cutoff) {
       clearAiTimer(code);
+      clearBlitzTimer(code);
       rooms.delete(code);
     }
   }
@@ -465,6 +499,50 @@ io.on('connection', (socket) => {
     }
   );
 
+  socket.on('host:draftRule', (payload: { optionId: string }, ack?: AckFn) => {
+    const meta = socketMeta.get(socket.id);
+    if (!meta || meta.role !== 'host') {
+      ack?.({ ok: false, error: 'Not a host socket.' });
+      return;
+    }
+    const room = rooms.get(meta.roomCode);
+    if (!room) {
+      ack?.({ ok: false, error: 'Room not found.' });
+      return;
+    }
+    clearAiTimer(room.roomCode);
+    clearBlitzTimer(room.roomCode);
+    const result = draftTournamentRule(room, payload?.optionId ?? '', null);
+    if (!result.ok) {
+      ack?.({ ok: false, error: result.error });
+      return;
+    }
+    emitRoomSync(room, result.notification);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:draftRule', (payload: { optionId: string }, ack?: AckFn) => {
+    const meta = socketMeta.get(socket.id);
+    if (!meta || meta.role !== 'player' || !meta.playerId) {
+      ack?.({ ok: false, error: 'Not joined as a player.' });
+      return;
+    }
+    const room = rooms.get(meta.roomCode);
+    if (!room) {
+      ack?.({ ok: false, error: 'Room not found.' });
+      return;
+    }
+    clearAiTimer(room.roomCode);
+    clearBlitzTimer(room.roomCode);
+    const result = draftTournamentRule(room, payload?.optionId ?? '', meta.playerId);
+    if (!result.ok) {
+      ack?.({ ok: false, error: result.error });
+      return;
+    }
+    emitRoomSync(room, result.notification);
+    ack?.({ ok: true });
+  });
+
   socket.on('host:resetScoreboard', (ack?: AckFn) => {
     const meta = socketMeta.get(socket.id);
     if (!meta || meta.role !== 'host') {
@@ -545,6 +623,7 @@ io.on('connection', (socket) => {
         return;
       }
       clearAiTimer(room.roomCode);
+      clearBlitzTimer(room.roomCode);
       const result = payload?.returnToLobby
         ? returnToLobby(room, payload?.extraSalt, payload?.extraPepper, payload?.modifiers)
         : restartGame(room, payload?.extraSalt, payload?.extraPepper, payload?.modifiers);
@@ -569,6 +648,7 @@ io.on('connection', (socket) => {
       return;
     }
     clearAiTimer(room.roomCode);
+    clearBlitzTimer(room.roomCode);
     const result = room.status === 'GAME_END' ? restartGame(room) : startNextRound(room);
     if (!result.ok) {
       ack?.({ ok: false, error: result.error });

@@ -1,10 +1,22 @@
 import crypto from 'node:crypto';
 import { BOT_PERSONAS, maybeCreateBanter } from './aiBanter.js';
+import { dealSecretBounties, evaluateSecretBounty } from './bounties.js';
 import { createDeck, shuffleDeck } from './deck.js';
 import { createShuffledEventDeck } from './events.js';
 import { calculateScore, countMermaids, getTargetScore } from './scoring.js';
 import {
+  StreakTrackerState,
+  clearRoundTempBadges,
+  createEmptyStreakState,
+  getPlayerStreakBadges,
+  recordDuoForStreaks,
+  recordMatchEndForStreaks,
+  recordRoundEndForStreaks,
+  recordStealForStreaks,
+} from './streaks.js';
+import {
   ActionResult,
+  BlitzSeconds,
   Card,
   DEFAULT_GAME_MODIFIERS,
   DuoKind,
@@ -24,8 +36,12 @@ import {
   RoomStatus,
   RoundEndReason,
   RoundSummary,
+  SecretBounty,
   SoundEvent,
   StealTarget,
+  SuddenDeathMode,
+  TournamentDraftOption,
+  TournamentState,
   TurnPhase,
 } from './types.js';
 
@@ -147,6 +163,11 @@ function describeActiveOptions(room: RoomState): string[] {
   if (room.modifiers.doubleSharks) tags.push('🦈 Double Sharks');
   if (room.modifiers.mermaidRush3) tags.push('🧜 3-Mermaid Win');
   if (room.modifiers.extraStarfish) tags.push('⭐ Extra Starfish');
+  if (room.modifiers.secretBounties) tags.push('🎭 Secret Bounties');
+  if (room.modifiers.blitzSeconds > 0) tags.push(`⏱️ Blitz ${room.modifiers.blitzSeconds}s`);
+  if (room.modifiers.suddenDeathMode === 'tie') tags.push('💣 Sudden Death (Tie)');
+  if (room.modifiers.suddenDeathMode === 'close') tags.push('💣 Sudden Death (±1 pt)');
+  if (room.modifiers.tournamentMode) tags.push('🏆 Best-of-3 Draft');
   return tags;
 }
 
@@ -157,6 +178,178 @@ function applyModifierPatch(room: RoomState, patch?: Partial<GameModifiers>): vo
   if (typeof patch.doubleSharks === 'boolean') room.modifiers.doubleSharks = patch.doubleSharks;
   if (typeof patch.mermaidRush3 === 'boolean') room.modifiers.mermaidRush3 = patch.mermaidRush3;
   if (typeof patch.extraStarfish === 'boolean') room.modifiers.extraStarfish = patch.extraStarfish;
+  if (typeof patch.secretBounties === 'boolean') room.modifiers.secretBounties = patch.secretBounties;
+  if (patch.blitzSeconds === 0 || patch.blitzSeconds === 15 || patch.blitzSeconds === 25) {
+    room.modifiers.blitzSeconds = patch.blitzSeconds as BlitzSeconds;
+  }
+  if (
+    patch.suddenDeathMode === 'off' ||
+    patch.suddenDeathMode === 'tie' ||
+    patch.suddenDeathMode === 'close'
+  ) {
+    room.modifiers.suddenDeathMode = patch.suddenDeathMode as SuddenDeathMode;
+  }
+  if (typeof patch.tournamentMode === 'boolean') room.modifiers.tournamentMode = patch.tournamentMode;
+}
+
+interface RoundActionStats {
+  stealsByPlayer: Record<string, number>;
+  stoleFromLeaderByPlayer: Record<string, boolean>;
+  duosByPlayer: Record<string, number>;
+  boatsByPlayer: Record<string, number>;
+  discardGrabsByPlayer: Record<string, number>;
+}
+
+function createEmptyRoundActionStats(): RoundActionStats {
+  return {
+    stealsByPlayer: {},
+    stoleFromLeaderByPlayer: {},
+    duosByPlayer: {},
+    boatsByPlayer: {},
+    discardGrabsByPlayer: {},
+  };
+}
+
+function createFreshTournament(): TournamentState {
+  return {
+    active: true,
+    targetMatchWins: 2,
+    gameNumber: 1,
+    winsByPlayer: {},
+    draftPending: false,
+    drafterId: null,
+    drafterName: null,
+    draftOptions: [],
+    draftedHistory: [],
+    championIds: [],
+  };
+}
+
+function buildDraftOptions(room: RoomState): TournamentDraftOption[] {
+  const candidates: TournamentDraftOption[] = [];
+  if (!room.modifiers.doubleSharks) {
+    candidates.push({
+      id: 'doubleSharks',
+      emoji: '🦈',
+      label: 'Double Sharks & Swimmers',
+      description: 'Add +5 Sharks and +5 Swimmers into the deck!',
+      patch: { modifiers: { doubleSharks: true } },
+    });
+  }
+  if (!room.modifiers.lowCall5) {
+    candidates.push({
+      id: 'lowCall5',
+      emoji: '🎯',
+      label: 'High-Stakes Call (5 pts)',
+      description: 'STOP & LAST CHANCE unlock at 5 pts instead of 7.',
+      patch: { modifiers: { lowCall5: true } },
+    });
+  }
+  if (!room.modifiers.turbo20) {
+    candidates.push({
+      id: 'turbo20',
+      emoji: '⚡',
+      label: 'Turbo 20',
+      description: 'First player to 20 pts takes the next match.',
+      patch: { modifiers: { turbo20: true } },
+    });
+  }
+  if (!room.modifiers.mermaidRush3) {
+    candidates.push({
+      id: 'mermaidRush3',
+      emoji: '🧜',
+      label: 'Mermaid Rush (3)',
+      description: 'Only 3 Mermaids needed for an instant win!',
+      patch: { modifiers: { mermaidRush3: true } },
+    });
+  }
+  if (!room.modifiers.extraStarfish) {
+    candidates.push({
+      id: 'extraStarfish',
+      emoji: '⭐',
+      label: 'Extra Starfish',
+      description: 'Mix 2 bonus Starfish in for juicy +3 pt trios.',
+      patch: { modifiers: { extraStarfish: true } },
+    });
+  }
+  if (!room.modifiers.secretBounties) {
+    candidates.push({
+      id: 'secretBounties',
+      emoji: '🎭',
+      label: 'Secret Bounties',
+      description: 'Deal hidden +4 pt side quests every round!',
+      patch: { modifiers: { secretBounties: true } },
+    });
+  }
+  if (room.modifiers.blitzSeconds === 0) {
+    candidates.push({
+      id: 'blitz25',
+      emoji: '⏱️',
+      label: 'Blitz 25s Shot Clock',
+      description: '25-second turn clock with final-5s heartbeat!',
+      patch: { modifiers: { blitzSeconds: 25 } },
+    });
+  } else if (room.modifiers.blitzSeconds === 25) {
+    candidates.push({
+      id: 'blitz15',
+      emoji: '⚡',
+      label: 'Blitz 15s Speed Clock',
+      description: 'Shrink the shot clock down to 15 chaotic seconds!',
+      patch: { modifiers: { blitzSeconds: 15 } },
+    });
+  }
+  if (room.modifiers.suddenDeathMode === 'off') {
+    candidates.push({
+      id: 'suddenDeath',
+      emoji: '💣',
+      label: 'Sudden Death Overtime',
+      description: 'Tied leaders battle a 1-round Sudden Death finale!',
+      patch: { modifiers: { suddenDeathMode: 'tie' } },
+    });
+  }
+  if (!room.extraSalt) {
+    candidates.push({
+      id: 'extraSalt',
+      emoji: '🧂',
+      label: 'Extra Salt Expansion',
+      description: 'Add Jellyfish, Lobster, Starfish, Seahorse & Crab Cast!',
+      patch: { extraSalt: true },
+    });
+  }
+  if (!room.extraPepper) {
+    candidates.push({
+      id: 'extraPepper',
+      emoji: '🌶️',
+      label: 'Extra Pepper Events',
+      description: 'Flip a wild round-changing event every single round!',
+      patch: { extraPepper: true },
+    });
+  }
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  return candidates.slice(0, 4);
+}
+
+function resetTurnDeadline(room: RoomState): void {
+  const current = getCurrentPlayer(room);
+  if (
+    room.status === 'PLAYING' &&
+    room.modifiers.blitzSeconds > 0 &&
+    current &&
+    !current.isBot
+  ) {
+    room.turnDeadlineAt = Date.now() + room.modifiers.blitzSeconds * 1000;
+  } else {
+    room.turnDeadlineAt = null;
+  }
+}
+
+function isPlayerScoreLeader(room: RoomState, playerId: string): boolean {
+  const maxScore = Math.max(...room.players.map((p) => p.score));
+  const player = room.players.find((p) => p.id === playerId);
+  return Boolean(player && player.score === maxScore);
 }
 
 function buildMatchReceipt(
@@ -337,6 +530,7 @@ export interface RoomState {
   discardB: Card[];
   currentTurnIndex: number;
   turnPhase: TurnPhase | null;
+  turnDeadlineAt: number | null;
   extraTurnPending: boolean;
   pendingDrawChoices: Card[];
   pendingCrabPile: PileId | null;
@@ -346,6 +540,12 @@ export interface RoomState {
   lastChanceCallerId: string | null;
   lastChanceRemainingIds: string[];
   roundSummary: RoundSummary | null;
+  secretBounties: Record<string, SecretBounty>;
+  roundActionStats: RoundActionStats;
+  suddenDeathActive: boolean;
+  suddenDeathContenderIds: string[];
+  streaks: StreakTrackerState;
+  tournament: TournamentState | null;
   matchStats: MatchStatsTracker;
   matchReceipt: MatchReceipt | null;
   scoreboard: Record<string, RoomScoreboardEntry>;
@@ -386,6 +586,7 @@ export function createRoom(roomCode: string, joinBaseUrl: string, hostSocketId: 
     discardB: [],
     currentTurnIndex: 0,
     turnPhase: null,
+    turnDeadlineAt: null,
     extraTurnPending: false,
     pendingDrawChoices: [],
     pendingCrabPile: null,
@@ -395,6 +596,12 @@ export function createRoom(roomCode: string, joinBaseUrl: string, hostSocketId: 
     lastChanceCallerId: null,
     lastChanceRemainingIds: [],
     roundSummary: null,
+    secretBounties: {},
+    roundActionStats: createEmptyRoundActionStats(),
+    suddenDeathActive: false,
+    suddenDeathContenderIds: [],
+    streaks: createEmptyStreakState(),
+    tournament: null,
     matchStats: createEmptyMatchStats(),
     matchReceipt: null,
     scoreboard: {},
@@ -691,6 +898,9 @@ export function startGame(room: RoomState): ActionResult {
   room.winnerIds = [];
   room.matchStats = createEmptyMatchStats();
   room.matchReceipt = null;
+  room.suddenDeathActive = false;
+  room.suddenDeathContenderIds = [];
+  room.tournament = room.modifiers.tournamentMode ? createFreshTournament() : null;
   for (const p of room.players) {
     p.score = 0;
     p.lastActionNotice = null;
@@ -759,6 +969,7 @@ export function returnToLobby(
   room.eventDeck = [];
   room.activeRoundEvent = null;
   room.turnPhase = null;
+  room.turnDeadlineAt = null;
   room.extraTurnPending = false;
   room.pendingDrawChoices = [];
   room.pendingCrabPile = null;
@@ -768,6 +979,11 @@ export function returnToLobby(
   room.lastChanceCallerId = null;
   room.lastChanceRemainingIds = [];
   room.roundSummary = null;
+  room.secretBounties = {};
+  room.roundActionStats = createEmptyRoundActionStats();
+  room.suddenDeathActive = false;
+  room.suddenDeathContenderIds = [];
+  room.tournament = null;
   room.matchStats = createEmptyMatchStats();
   room.matchReceipt = null;
   room.winnerIds = [];
@@ -797,7 +1013,8 @@ export function restartGame(
   room: RoomState,
   extraSalt?: boolean,
   extraPepper?: boolean,
-  modifiers?: Partial<GameModifiers>
+  modifiers?: Partial<GameModifiers>,
+  preserveTournament = false
 ): ActionResult {
   room.lastActivityAt = Date.now();
   if (room.players.length < 2 || room.players.length > 4) {
@@ -813,11 +1030,19 @@ export function restartGame(
   room.activeRoundEvent = null;
   room.winnerIds = [];
   room.roundSummary = null;
+  room.suddenDeathActive = false;
+  room.suddenDeathContenderIds = [];
+  room.secretBounties = {};
+  room.roundActionStats = createEmptyRoundActionStats();
   room.matchStats = createEmptyMatchStats();
   room.matchReceipt = null;
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
   room.pendingLobsterChoices = [];
+  room.turnDeadlineAt = null;
+  if (!preserveTournament) {
+    room.tournament = room.modifiers.tournamentMode ? createFreshTournament() : null;
+  }
   for (const p of room.players) {
     p.score = 0;
     p.jellyfishRestricted = false;
@@ -827,6 +1052,48 @@ export function restartGame(
     ensureScoreboardEntry(room, p);
   }
   return startNextRound(room);
+}
+
+export function draftTournamentRule(
+  room: RoomState,
+  optionId: string,
+  actorPlayerId?: string | null
+): ActionResult {
+  room.lastActivityAt = Date.now();
+  const t = room.tournament;
+  if (!t || !t.active || !t.draftPending) {
+    return { ok: false, error: 'No tournament rule draft is pending right now.' };
+  }
+  if (actorPlayerId && t.drafterId && actorPlayerId !== t.drafterId) {
+    return { ok: false, error: `Waiting for ${t.drafterName ?? 'the drafter'} to pick the next rule.` };
+  }
+  const chosen = t.draftOptions.find((o) => o.id === optionId);
+  if (!chosen) {
+    return { ok: false, error: 'Selected draft rule was not found.' };
+  }
+  t.draftPending = false;
+  t.draftOptions = [];
+  t.drafterId = null;
+  t.drafterName = null;
+  t.gameNumber += 1;
+  t.draftedHistory.push(`${chosen.emoji} ${chosen.label}`);
+
+  const res = restartGame(
+    room,
+    chosen.patch.extraSalt,
+    chosen.patch.extraPepper,
+    chosen.patch.modifiers,
+    true
+  );
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    notification: makeNotification(
+      room,
+      `🏆 Game ${t.gameNumber} started! Drafted rule: ${chosen.emoji} ${chosen.label}!`,
+      'win'
+    ),
+  };
 }
 
 export function startNextRound(room: RoomState, customDeck?: Card[]): ActionResult {
@@ -888,15 +1155,23 @@ export function startNextRound(room: RoomState, customDeck?: Card[]): ActionResu
   room.lastChanceCallerId = null;
   room.lastChanceRemainingIds = [];
   room.roundSummary = null;
+  room.roundActionStats = createEmptyRoundActionStats();
+  clearRoundTempBadges(room.streaks);
+  room.secretBounties = room.modifiers.secretBounties
+    ? dealSecretBounties(room.players.map((p) => p.id))
+    : {};
+  resetTurnDeadline(room);
 
   const starter = room.players[room.currentTurnIndex];
   const eventNote = room.activeRoundEvent
     ? ` Event: ${room.activeRoundEvent.emoji} ${room.activeRoundEvent.name}!`
     : '';
+  const sdNote = room.suddenDeathActive ? ' 💣 SUDDEN DEATH OVERTIME!' : '';
+  const bountyNote = room.modifiers.secretBounties ? ' 🎭 Secret Bounties dealt!' : '';
   const notification = makeNotification(
     room,
-    `Round ${room.roundNumber} started!${eventNote} ${starter.avatar} ${starter.name} goes first.`,
-    room.activeRoundEvent ? 'alert' : 'info'
+    `Round ${room.roundNumber} started!${sdNote}${eventNote}${bountyNote} ${starter.avatar} ${starter.name} goes first.`,
+    room.suddenDeathActive || room.activeRoundEvent ? 'alert' : 'info'
   );
   return { ok: true, notification };
 }
@@ -921,6 +1196,10 @@ function finalizeRound(
     );
     callerWon = callerCardPts >= bestOther;
   }
+
+  const bountyResults: Record<string, boolean | undefined> = {};
+  const roundPointsByPlayer: Record<string, number> = {};
+  const wasSuddenDeathRound = room.suddenDeathActive;
 
   const summaries: PlayerRoundSummary[] = room.players.map((p) => {
     const breakdown = breakdowns.get(p.id)!;
@@ -965,7 +1244,32 @@ function finalizeRound(
       }
     }
 
+    let evaluatedBounty: SecretBounty | null = null;
+    let bountyBonus = 0;
+    const assignedBounty = room.secretBounties[p.id];
+    if (room.modifiers.secretBounties && assignedBounty) {
+      evaluatedBounty = evaluateSecretBounty({
+        playerId: p.id,
+        bounty: assignedBounty,
+        breakdown,
+        playedDuosCount: p.playedDuos.length,
+        endReason,
+        isCaller,
+        callerSucceeded,
+        stealsThisRound: room.roundActionStats.stealsByPlayer[p.id] ?? 0,
+        stoleFromLeader: Boolean(room.roundActionStats.stoleFromLeaderByPlayer[p.id]),
+        discardGrabsThisRound: room.roundActionStats.discardGrabsByPlayer[p.id] ?? 0,
+      });
+      bountyResults[p.id] = evaluatedBounty.voided ? undefined : evaluatedBounty.completed;
+      if (evaluatedBounty.completed && endReason !== 'DECK_EMPTY' && endReason !== 'FOUR_MERMAIDS') {
+        bountyBonus = evaluatedBounty.bonus;
+        roundPointsEarned += bountyBonus;
+        reason += ` • ${evaluatedBounty.emoji} +${bountyBonus} Bounty`;
+      }
+    }
+
     p.score += roundPointsEarned;
+    roundPointsByPlayer[p.id] = roundPointsEarned;
     p.lastActionNotice = null;
 
     return {
@@ -983,10 +1287,13 @@ function finalizeRound(
       isBot: p.isBot,
       callerSucceeded,
       reason,
+      bounty: evaluatedBounty,
+      bountyBonus,
     };
   });
 
   room.turnPhase = null;
+  room.turnDeadlineAt = null;
   room.extraTurnPending = false;
   room.pendingDrawChoices = [];
   room.pendingCrabPile = null;
@@ -995,15 +1302,52 @@ function finalizeRound(
   room.pendingLobsterChoices = [];
 
   let winnerIds: string[] = [];
-  if (endReason === 'FOUR_MERMAIDS' && callerId) {
+  let suddenDeathTriggered = false;
+  if (wasSuddenDeathRound) {
+    if (endReason === 'DECK_EMPTY') {
+      room.status = 'ROUND_END';
+    } else {
+      const contenderPool =
+        room.suddenDeathContenderIds.length > 0
+          ? room.players.filter((p) => room.suddenDeathContenderIds.includes(p.id))
+          : room.players;
+      if (endReason === 'FOUR_MERMAIDS' && callerId) {
+        winnerIds = [callerId];
+      } else {
+        const topSdRound = Math.max(...contenderPool.map((p) => roundPointsByPlayer[p.id] ?? 0));
+        const topRoundPlayers = contenderPool.filter(
+          (p) => (roundPointsByPlayer[p.id] ?? 0) === topSdRound
+        );
+        const topSdTotal = Math.max(...topRoundPlayers.map((p) => p.score));
+        winnerIds = topRoundPlayers.filter((p) => p.score === topSdTotal).map((p) => p.id);
+      }
+      room.suddenDeathActive = false;
+      room.suddenDeathContenderIds = [];
+      room.status = 'GAME_END';
+    }
+  } else if (endReason === 'FOUR_MERMAIDS' && callerId) {
     winnerIds = [callerId];
     room.status = 'GAME_END';
   } else {
     const qualifiers = room.players.filter((p) => p.score >= room.targetScore);
     if (qualifiers.length > 0) {
       const topScore = Math.max(...qualifiers.map((p) => p.score));
-      winnerIds = qualifiers.filter((p) => p.score === topScore).map((p) => p.id);
-      room.status = 'GAME_END';
+      const mode = room.modifiers.suddenDeathMode;
+      const contenders =
+        mode === 'close'
+          ? room.players.filter((p) => topScore - p.score <= 1)
+          : mode === 'tie'
+            ? room.players.filter((p) => p.score === topScore)
+            : [];
+      if (mode !== 'off' && contenders.length >= 2) {
+        room.suddenDeathActive = true;
+        room.suddenDeathContenderIds = contenders.map((p) => p.id);
+        suddenDeathTriggered = true;
+        room.status = 'ROUND_END';
+      } else {
+        winnerIds = qualifiers.filter((p) => p.score === topScore).map((p) => p.id);
+        room.status = 'GAME_END';
+      }
     } else {
       room.status = 'ROUND_END';
     }
@@ -1110,12 +1454,58 @@ function finalizeRound(
     entry.mermaidWins += 1;
   }
 
+  const roundStreakUnlocks = recordRoundEndForStreaks(room.streaks, {
+    playerIds: room.players.map((p) => p.id),
+    roundPoints: roundPointsByPlayer,
+    roundWinnerIds,
+    endReason,
+    callerId,
+    callerWon,
+    bountyResults,
+  });
+
   if (room.status === 'GAME_END') {
     for (const p of room.players) {
       const entry = ensureScoreboardEntry(room, p);
       entry.gamesPlayed += 1;
       if (winnerIds.includes(p.id)) {
         entry.gamesWon += 1;
+      }
+    }
+    recordMatchEndForStreaks(
+      room.streaks,
+      room.players.map((p) => p.id),
+      winnerIds
+    );
+    if (room.tournament?.active) {
+      const t = room.tournament;
+      for (const wid of winnerIds) {
+        t.winsByPlayer[wid] = (t.winsByPlayer[wid] ?? 0) + 1;
+      }
+      const champs = room.players
+        .filter((p) => (t.winsByPlayer[p.id] ?? 0) >= t.targetMatchWins)
+        .map((p) => p.id);
+      if (champs.length > 0) {
+        t.championIds = champs;
+        t.draftPending = false;
+        t.draftOptions = [];
+        t.drafterId = null;
+        t.drafterName = null;
+      } else {
+        const draftCandidates = buildDraftOptions(room);
+        if (draftCandidates.length > 0) {
+          const sortedDrafters = [...room.players].sort(
+            (a, b) =>
+              a.score - b.score ||
+              (t.winsByPlayer[a.id] ?? 0) - (t.winsByPlayer[b.id] ?? 0) ||
+              a.name.localeCompare(b.name)
+          );
+          const drafter = sortedDrafters[0];
+          t.draftPending = true;
+          t.drafterId = drafter.id;
+          t.drafterName = drafter.name;
+          t.draftOptions = draftCandidates;
+        }
       }
     }
     room.matchReceipt = buildMatchReceipt(room, endReason, winnerIds);
@@ -1129,6 +1519,9 @@ function finalizeRound(
     callerWon,
     winnerIds,
     eventOutcome,
+    suddenDeathTriggered,
+    suddenDeathRound: wasSuddenDeathRound,
+    suddenDeathContenderIds: [...room.suddenDeathContenderIds],
     players: summaries,
   };
 
@@ -1148,13 +1541,27 @@ function finalizeRound(
       : `${caller.avatar} ${caller.name} was beaten on Last Chance!`;
   }
 
-  if (room.status === 'GAME_END' && endReason !== 'FOUR_MERMAIDS') {
+  if (suddenDeathTriggered) {
+    const names = room.players
+      .filter((p) => room.suddenDeathContenderIds.includes(p.id))
+      .map((p) => `${p.avatar} ${p.name}`)
+      .join(' vs ');
+    msg += ` 💣 SUDDEN DEATH OVERTIME: ${names}!`;
+    kind = 'alert';
+  } else if (room.status === 'GAME_END' && endReason !== 'FOUR_MERMAIDS') {
     const winners = room.players
       .filter((p) => winnerIds.includes(p.id))
       .map((p) => `${p.avatar} ${p.name}`)
       .join(' & ');
-    msg += ` ${winners} wins the game!`;
+    msg += ` ${winners} wins${wasSuddenDeathRound ? ' SUDDEN DEATH' : ' the game'}!`;
     kind = 'win';
+  }
+  if (roundStreakUnlocks.length > 0 && !suddenDeathTriggered && room.status !== 'GAME_END') {
+    const first = roundStreakUnlocks[0];
+    const owner = room.players.find((p) => p.id === first.playerId);
+    if (owner) {
+      msg += ` • ${first.badge.emoji} ${owner.name} unlocked ${first.badge.title}!`;
+    }
   }
 
   return makeNotification(room, msg, kind);
@@ -1185,12 +1592,18 @@ function buildOutcomeSoundEvents(room: RoomState, delayMs = 0): SoundEvent[] {
     );
   }
 
+  if (summary.suddenDeathTriggered) {
+    events.push({ target: 'room', sound: 'sudden_death', delayMs: d });
+    return events;
+  }
+
   const isGameEnd = room.status === 'GAME_END';
+  const isTourneyChamp = Boolean(isGameEnd && room.tournament?.championIds.length);
   const hostGetsWinner =
     isGameEnd ||
     summary.endReason !== 'LAST_CHANCE' ||
     Boolean(summary.callerWon);
-  const winSound = isGameEnd ? 'trumpet_win' : 'winner';
+  const winSound = isTourneyChamp ? 'tournament_win' : isGameEnd ? 'trumpet_win' : 'winner';
   events.push({ target: 'host', sound: hostGetsWinner ? winSound : 'loser', delayMs: d });
 
   for (const p of room.players) {
@@ -1377,6 +1790,7 @@ export function drawFromDiscard(room: RoomState, playerId: string, pile: PileId)
 
   const card = targetPile.pop()!;
   player.hand.push(card);
+  bumpStat(room.roundActionStats.discardGrabsByPlayer, player.id);
   player.lastActionNotice = `Took ${card.color} ${card.label} from Discard Pile ${pile}.`;
 
   const mermaidWin = checkFourMermaids(room, player);
@@ -1439,6 +1853,13 @@ export function playDuo(
       points: 3,
     });
     bumpStat(room.matchStats.duosByPlayer, player.id);
+    bumpStat(room.roundActionStats.duosByPlayer, player.id);
+    recordDuoForStreaks(
+      room.streaks,
+      player.id,
+      room.roundActionStats.duosByPlayer[player.id],
+      room.roundActionStats.boatsByPlayer[player.id] ?? 0
+    );
     player.lastActionNotice = '⭐ Starfish Trio played! Worth +3 points (duo effect cancelled).';
     const trioLine = maybeCreateBanter(player, 'starfish_trio');
     return {
@@ -1467,6 +1888,17 @@ export function playDuo(
     points: 1,
   });
   bumpStat(room.matchStats.duosByPlayer, player.id);
+  bumpStat(room.roundActionStats.duosByPlayer, player.id);
+  if (kind === 'boat') bumpStat(room.roundActionStats.boatsByPlayer, player.id);
+  const duoStreakUnlocks = recordDuoForStreaks(
+    room.streaks,
+    player.id,
+    room.roundActionStats.duosByPlayer[player.id],
+    room.roundActionStats.boatsByPlayer[player.id] ?? 0
+  );
+  if (duoStreakUnlocks.length > 0) {
+    player.lastActionNotice = `${duoStreakUnlocks[0].emoji} Streak Unlocked: ${duoStreakUnlocks[0].title}!`;
+  }
 
   // Extra Pepper: Water Rodeo — Swimmer+Swimmer swaps 1 card with opponent
   if (kind === 'rodeo_swimmer') {
@@ -1834,17 +2266,21 @@ export function resolveWaterRodeoSwimmer(
   target.hand.push(given);
   bumpStat(room.matchStats.stealsByPlayer, player.id);
   bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  bumpStat(room.roundActionStats.stealsByPlayer, player.id);
+  if (isPlayerScoreLeader(room, target.id)) room.roundActionStats.stoleFromLeaderByPlayer[player.id] = true;
   ensureScoreboardEntry(room, player).stealsMade += 1;
+  const swapStreaks = recordStealForStreaks(room.streaks, player.id, target.id);
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
 
   player.lastActionNotice = `🤠 Swapped your ${given.label} for ${target.name}'s ${taken.color} ${taken.label}!`;
   target.lastActionNotice = `🤠 ${player.name} swapped your ${taken.label} for their ${given.color} ${given.label}!`;
 
-  const soundEvents = [
-    { target: 'host', sound: 'steal_success' as const },
-    { target: player.id, sound: 'steal_success' as const },
-    { target: target.id, sound: 'steal_victim' as const },
+  const soundEvents: SoundEvent[] = [
+    { target: 'host', sound: 'steal_success' },
+    { target: player.id, sound: 'steal_success' },
+    { target: target.id, sound: 'steal_victim' },
+    ...(swapStreaks.length > 0 ? [{ target: 'host', sound: 'streak_unlock' as const, delayMs: 280 }] : []),
   ];
 
   const mermaidWin = checkFourMermaids(room, player) ?? checkFourMermaids(room, target);
@@ -1891,7 +2327,10 @@ export function resolveWaterRodeoShark(
   player.playedDuos.push(stolenDuo);
   bumpStat(room.matchStats.stealsByPlayer, player.id);
   bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  bumpStat(room.roundActionStats.stealsByPlayer, player.id);
+  if (isPlayerScoreLeader(room, target.id)) room.roundActionStats.stoleFromLeaderByPlayer[player.id] = true;
   ensureScoreboardEntry(room, player).stealsMade += 1;
+  const rodeoDuoStreaks = recordStealForStreaks(room.streaks, player.id, target.id);
 
   player.lastActionNotice = `🤠 Stole ${target.name}'s played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
   target.lastActionNotice = `🤠 ${player.name} stole your played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
@@ -1913,6 +2352,7 @@ export function resolveWaterRodeoShark(
       { target: 'host', sound: 'steal_success' },
       { target: player.id, sound: 'steal_success' },
       { target: target.id, sound: 'steal_victim' },
+      ...(rodeoDuoStreaks.length > 0 ? [{ target: 'host', sound: 'streak_unlock' as const, delayMs: 280 }] : []),
     ],
     banter: duoStealBanter.length > 0 ? duoStealBanter : undefined,
   };
@@ -2077,17 +2517,21 @@ export function resolveSharkSwimmer(
   player.hand.push(stolen);
   bumpStat(room.matchStats.stealsByPlayer, player.id);
   bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  bumpStat(room.roundActionStats.stealsByPlayer, player.id);
+  if (isPlayerScoreLeader(room, target.id)) room.roundActionStats.stoleFromLeaderByPlayer[player.id] = true;
   ensureScoreboardEntry(room, player).stealsMade += 1;
+  const stealStreaks = recordStealForStreaks(room.streaks, player.id, target.id);
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
 
   player.lastActionNotice = `Stole ${stolen.color} ${stolen.label} from ${target.name}!`;
   target.lastActionNotice = `${player.avatar} ${player.name} stole your ${stolen.color} ${stolen.label}!`;
 
-  const soundEvents = [
-    { target: 'host', sound: 'steal_success' as const },
-    { target: player.id, sound: 'steal_success' as const },
-    { target: target.id, sound: 'steal_victim' as const },
+  const soundEvents: SoundEvent[] = [
+    { target: 'host', sound: 'steal_success' },
+    { target: player.id, sound: 'steal_success' },
+    { target: target.id, sound: 'steal_victim' },
+    ...(stealStreaks.length > 0 ? [{ target: 'host', sound: 'streak_unlock' as const, delayMs: 280 }] : []),
   ];
 
   const stealBanter = [
@@ -2168,6 +2612,7 @@ function advanceTurnAfterPass(
   if (room.extraTurnPending) {
     room.extraTurnPending = false;
     room.turnPhase = 'DRAW';
+    resetTurnDeadline(room);
     player.lastActionNotice = 'Extra turn from your Boat pair! Draw again.';
     return {
       normalNotification: makeNotification(
@@ -2187,6 +2632,7 @@ function advanceTurnAfterPass(
     const nextId = room.lastChanceRemainingIds[0];
     room.currentTurnIndex = room.players.findIndex((p) => p.id === nextId);
     room.turnPhase = 'DRAW';
+    resetTurnDeadline(room);
     const nextPlayer = room.players[room.currentTurnIndex];
     return {
       normalNotification: makeNotification(
@@ -2199,9 +2645,71 @@ function advanceTurnAfterPass(
 
   room.currentTurnIndex = (room.currentTurnIndex + 1) % room.players.length;
   room.turnPhase = 'DRAW';
+  resetTurnDeadline(room);
   const nextPlayer = room.players[room.currentTurnIndex];
   return {
     normalNotification: makeNotification(room, `${nextPlayer.avatar} ${nextPlayer.name}'s turn.`, 'info'),
+  };
+}
+
+export function handleTurnTimeout(room: RoomState): ActionResult {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'PLAYING') {
+    return { ok: false, error: 'Round is not active.' };
+  }
+  const player = getCurrentPlayer(room);
+  if (!player) return { ok: false, error: 'No active player.' };
+  room.turnDeadlineAt = null;
+
+  if (room.turnPhase === 'DRAW') {
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
+    }
+    const drawn = room.deck.pop()!;
+    player.hand.push(drawn);
+    player.lastActionNotice = `⏰ Time's up! Auto-drew ${drawn.color} ${drawn.label} and passed.`;
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) {
+      return { ok: true, notification: mermaidWin, soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
+    }
+    if (room.deck.length === 0) {
+      return { ok: true, notification: finalizeRound(room, 'DECK_EMPTY', null), soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
+    }
+  } else if (room.turnPhase === 'KEEP_DRAWN' && room.pendingDrawChoices.length > 0) {
+    const kept = room.pendingDrawChoices.shift()!;
+    player.hand.push(kept);
+    const mustPile = getMustDiscardToPile(room) ?? 'A';
+    if (room.pendingDrawChoices.length > 0) {
+      getPile(room, mustPile).push(...room.pendingDrawChoices);
+    }
+    room.pendingDrawChoices = [];
+    player.lastActionNotice = `⏰ Time's up! Auto-kept ${kept.label} and passed.`;
+    const mermaidWin = checkFourMermaids(room, player);
+    if (mermaidWin) {
+      return { ok: true, notification: mermaidWin, soundEvents: [{ target: 'room', sound: 'blitz_buzzer' }, ...buildOutcomeSoundEvents(room, 400)] };
+    }
+  } else if (room.turnPhase === 'LOBSTER_PICK_CARD' && room.pendingLobsterChoices.length > 0) {
+    room.deck = shuffleDeck([...room.deck, ...room.pendingLobsterChoices]);
+    room.pendingLobsterChoices = [];
+    player.lastActionNotice = `⏰ Time's up! Lobster search cancelled and turn passed.`;
+  } else {
+    room.pendingDrawChoices = [];
+    room.pendingCrabPile = null;
+    room.pendingStealTargetId = null;
+    room.pendingStealSlots = [];
+    player.lastActionNotice = `⏰ Time's up! Turn passed automatically.`;
+  }
+
+  const advance = advanceTurnAfterPass(room, player);
+  return {
+    ok: true,
+    notification:
+      advance.endedNotification ??
+      makeNotification(room, `⏰ Shot clock expired for ${player.avatar} ${player.name}! Auto-drew & passed.`, 'alert'),
+    soundEvents: [
+      { target: 'room', sound: 'blitz_buzzer' },
+      ...(advance.endedNotification ? buildOutcomeSoundEvents(room, 450) : []),
+    ],
   };
 }
 
@@ -2283,6 +2791,7 @@ export function endTurn(
 
     room.currentTurnIndex = room.players.findIndex((p) => p.id === remaining[0]);
     room.turnPhase = 'DRAW';
+    resetTurnDeadline(room);
 
     const nextPlayer = room.players[room.currentTurnIndex];
     const lcBanter = [maybeCreateBanter(player, 'last_chance', true)];
@@ -2356,6 +2865,7 @@ export function getPublicGameState(room: RoomState): PublicGameState {
       jellyfishRestricted: p.jellyfishRestricted,
       personalEvent: p.personalEvent,
       hasCoralShield: p.coralShieldCard !== null,
+      streaks: getPlayerStreakBadges(room.streaks, p.id),
     })),
     deckCount: room.deck.length,
     discardA: getTopCard(room.discardA),
@@ -2364,7 +2874,11 @@ export function getPublicGameState(room: RoomState): PublicGameState {
     discardBCount: room.discardB.length,
     currentTurnPlayerId: current?.id ?? null,
     turnPhase: room.turnPhase,
+    turnDeadlineAt: room.turnDeadlineAt,
     extraTurnPending: room.extraTurnPending,
+    suddenDeathActive: room.suddenDeathActive,
+    suddenDeathContenderIds: [...room.suddenDeathContenderIds],
+    tournament: room.tournament ? { ...room.tournament, winsByPlayer: { ...room.tournament.winsByPlayer }, draftOptions: [...room.tournament.draftOptions], draftedHistory: [...room.tournament.draftedHistory], championIds: [...room.tournament.championIds] } : null,
     lastChanceCallerId: room.lastChanceCallerId,
     lastChanceRemainingIds: [...room.lastChanceRemainingIds],
     roundSummary: room.roundSummary,
@@ -2408,6 +2922,12 @@ export function getPrivatePlayerState(room: RoomState, playerId: string): Privat
     activeRoundEvent: room.activeRoundEvent,
     personalEvent: player.personalEvent,
     hasCoralShield: player.coralShieldCard !== null,
+    secretBounty: room.modifiers.secretBounties ? room.secretBounties[player.id] ?? null : null,
+    streaks: getPlayerStreakBadges(room.streaks, player.id),
+    turnDeadlineAt: room.turnDeadlineAt,
+    suddenDeathActive: room.suddenDeathActive,
+    suddenDeathContenderIds: [...room.suddenDeathContenderIds],
+    tournament: room.tournament ? { ...room.tournament, winsByPlayer: { ...room.tournament.winsByPlayer }, draftOptions: [...room.tournament.draftOptions], draftedHistory: [...room.tournament.draftedHistory], championIds: [...room.tournament.championIds] } : null,
     waterRodeoActive,
     canActivateCoralReef,
     minEndScore,

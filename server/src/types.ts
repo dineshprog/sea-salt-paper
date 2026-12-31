@@ -88,12 +88,19 @@ export interface EventRuleFlags {
   tornado?: boolean;
 }
 
+export type SuddenDeathMode = 'off' | 'tie' | 'close';
+export type BlitzSeconds = 0 | 15 | 25;
+
 export interface GameModifiers {
   turbo20: boolean;
   lowCall5: boolean;
   doubleSharks: boolean;
   mermaidRush3: boolean;
   extraStarfish: boolean;
+  secretBounties: boolean;
+  blitzSeconds: BlitzSeconds;
+  suddenDeathMode: SuddenDeathMode;
+  tournamentMode: boolean;
 }
 
 export const DEFAULT_GAME_MODIFIERS: GameModifiers = {
@@ -102,7 +109,54 @@ export const DEFAULT_GAME_MODIFIERS: GameModifiers = {
   doubleSharks: false,
   mermaidRush3: false,
   extraStarfish: false,
+  secretBounties: false,
+  blitzSeconds: 0,
+  suddenDeathMode: 'off',
+  tournamentMode: false,
 };
+
+export interface SecretBounty {
+  id: string;
+  emoji: string;
+  title: string;
+  description: string;
+  bonus: number;
+  completed?: boolean;
+  voided?: boolean;
+}
+
+export interface StreakBadge {
+  id: string;
+  emoji: string;
+  title: string;
+  description: string;
+  tone: 'hot' | 'cold' | 'wild' | 'gold';
+}
+
+export interface TournamentDraftOption {
+  id: string;
+  emoji: string;
+  label: string;
+  description: string;
+  patch: {
+    extraSalt?: boolean;
+    extraPepper?: boolean;
+    modifiers?: Partial<GameModifiers>;
+  };
+}
+
+export interface TournamentState {
+  active: boolean;
+  targetMatchWins: number;
+  gameNumber: number;
+  winsByPlayer: Record<string, number>;
+  draftPending: boolean;
+  drafterId: string | null;
+  drafterName: string | null;
+  draftOptions: TournamentDraftOption[];
+  draftedHistory: string[];
+  championIds: string[];
+}
 
 export interface RoomScoreboardEntry {
   playerId: string;
@@ -177,7 +231,12 @@ export type SoundKind =
   | 'last_chance'
   | 'winner'
   | 'trumpet_win'
-  | 'loser';
+  | 'loser'
+  | 'blitz_tick'
+  | 'blitz_buzzer'
+  | 'sudden_death'
+  | 'streak_unlock'
+  | 'tournament_win';
 
 export interface SoundEvent {
   target: 'room' | 'host' | string;
@@ -251,6 +310,8 @@ export interface PlayerRoundSummary {
   isBot?: boolean;
   callerSucceeded: boolean | null;
   reason: string;
+  bounty?: SecretBounty | null;
+  bountyBonus?: number;
 }
 
 export type RoundEndReason = 'STOP' | 'LAST_CHANCE' | 'DECK_EMPTY' | 'FOUR_MERMAIDS';
@@ -263,6 +324,9 @@ export interface RoundSummary {
   callerWon: boolean | null;
   winnerIds: string[];
   eventOutcome?: string | null;
+  suddenDeathTriggered?: boolean;
+  suddenDeathRound?: boolean;
+  suddenDeathContenderIds?: string[];
   players: PlayerRoundSummary[];
 }
 
@@ -298,6 +362,7 @@ export interface PublicPlayer {
   jellyfishRestricted: boolean;
   personalEvent: EventCard | null;
   hasCoralShield: boolean;
+  streaks: StreakBadge[];
 }
 
 export interface PublicGameState {
@@ -319,7 +384,11 @@ export interface PublicGameState {
   discardBCount: number;
   currentTurnPlayerId: string | null;
   turnPhase: TurnPhase | null;
+  turnDeadlineAt: number | null;
   extraTurnPending: boolean;
+  suddenDeathActive: boolean;
+  suddenDeathContenderIds: string[];
+  tournament: TournamentState | null;
   lastChanceCallerId: string | null;
   lastChanceRemainingIds: string[];
   roundSummary: RoundSummary | null;
@@ -356,6 +425,12 @@ export interface PrivatePlayerState {
   activeRoundEvent: EventCard | null;
   personalEvent: EventCard | null;
   hasCoralShield: boolean;
+  secretBounty: SecretBounty | null;
+  streaks: StreakBadge[];
+  turnDeadlineAt: number | null;
+  suddenDeathActive: boolean;
+  suddenDeathContenderIds: string[];
+  tournament: TournamentState | null;
   waterRodeoActive: boolean;
   canActivateCoralReef: boolean;
   minEndScore: number;

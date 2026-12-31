@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Flame, RotateCcw, Sparkles, Users, X, Zap } from 'lucide-react';
-import { getExpectedDeckSize, SPICY_MODIFIERS } from '../modifiers';
+import { Flame, RotateCcw, Sparkles, Timer, Users, X, Zap } from 'lucide-react';
+import {
+  BLITZ_OPTIONS,
+  getExpectedDeckSize,
+  SPICY_MODIFIERS,
+  SUDDEN_DEATH_OPTIONS,
+} from '../modifiers';
 import { DEFAULT_GAME_MODIFIERS, GameModifiers } from '../types';
 
 interface NewGameModalProps {
@@ -176,6 +181,59 @@ export function NewGameModal({
                   </span>
                 </label>
               ))}
+            </div>
+
+            {/* Blitz Turn Timer & Sudden Death selectors */}
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-white/10 pt-3">
+              <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-amber-200">
+                  <Timer className="h-3.5 w-3.5" />
+                  Blitz Shot Clock
+                </div>
+                <div className="flex gap-1">
+                  {BLITZ_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        setModifiers((prev) => ({ ...prev, blitzSeconds: opt.value }))
+                      }
+                      className={`flex-1 rounded-lg px-2 py-1.5 text-xs font-bold transition ${
+                        modifiers.blitzSeconds === opt.value
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-900/60 text-sky-100 hover:bg-white/10'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-rose-200">
+                  <Flame className="h-3.5 w-3.5" />
+                  Sudden Death OT
+                </div>
+                <div className="flex gap-1">
+                  {SUDDEN_DEATH_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        setModifiers((prev) => ({ ...prev, suddenDeathMode: opt.value }))
+                      }
+                      className={`flex-1 rounded-lg px-1.5 py-1.5 text-xs font-bold transition ${
+                        modifiers.suddenDeathMode === opt.value
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-slate-900/60 text-sky-100 hover:bg-white/10'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
