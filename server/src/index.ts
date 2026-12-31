@@ -141,6 +141,9 @@ const io = new Server(server, {
     methods: ['GET', 'POST'],
     credentials: true,
   },
+  // Tolerate mobile Wi-Fi power-save and brief backgrounding without dropping seats.
+  pingInterval: 25000,
+  pingTimeout: 60000,
 });
 
 const rooms = new Map<string, RoomState>();
@@ -272,6 +275,12 @@ setInterval(() => {
 type AckFn = (res: Record<string, unknown>) => void;
 
 io.on('connection', (socket) => {
+  console.log(
+    `[socket] connected id=${socket.id} ip=${socket.handshake.address} transport=${socket.conn.transport.name}`
+  );
+  socket.conn.on('upgrade', (transport) => {
+    console.log(`[socket] upgraded id=${socket.id} transport=${transport.name}`);
+  });
   socket.on('host:createRoom', (payload: { roomCode?: string } | AckFn | undefined, maybeAck?: AckFn) => {
     const ack = typeof payload === 'function' ? payload : maybeAck;
     const requestedCode =
@@ -586,8 +595,11 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason) => {
     const meta = socketMeta.get(socket.id);
+    console.log(
+      `[socket] disconnected id=${socket.id} role=${meta?.role ?? 'unknown'} reason=${reason}`
+    );
     socketMeta.delete(socket.id);
     if (!meta) return;
     const room = rooms.get(meta.roomCode);

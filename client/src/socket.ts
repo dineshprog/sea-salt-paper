@@ -8,5 +8,6 @@ export const socket: Socket = io({
   reconnectionAttempts: Infinity,
   reconnectionDelay: 500,
   reconnectionDelayMax: 3000,
-  transports: ['websocket', 'polling'],
+  transports: ['polling', 'websocket'],
+  tryAllTransports: true,
 });

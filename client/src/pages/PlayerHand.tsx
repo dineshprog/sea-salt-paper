@@ -35,6 +35,9 @@ function storageKey(code: string) {
   return `ssp_player_${code.toUpperCase()}`;
 }
 
+const AUTO_END_STORAGE_KEY = 'ssp_auto_end';
+const AUTO_END_DELAY_MS = 900;
+
 export function PlayerHand() {
   const { roomCode: rawCode = '' } = useParams<{ roomCode: string }>();
   const roomCode = rawCode.toUpperCase();
@@ -54,6 +57,15 @@ export function PlayerHand() {
   const [showScoreSheet, setShowScoreSheet] = useState(false);
   const [latestBanter, setLatestBanter] = useState<BanterMessage | null>(null);
   const [muted, setMuted] = useState(() => isSoundMuted());
+  const [autoEnd, setAutoEnd] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_END_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [autoEnding, setAutoEnding] = useState(false);
 
   useEffect(() => {
     bindAudioUnlock();
@@ -63,6 +75,18 @@ export function PlayerHand() {
     const next = !muted;
     setMuted(next);
     setSoundMuted(next);
+  };
+
+  const toggleAutoEnd = () => {
+    setAutoEnd((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AUTO_END_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   };
 
   const scoreDialogRef = useRef<HTMLDialogElement>(null);
@@ -262,6 +286,41 @@ export function PlayerHand() {
 
   const isStarfishTrioSelected = selectedCardIds.length === 3 && Boolean(selectedDuoKind);
 
+  const shouldAutoEnd = Boolean(
+    autoEnd &&
+      connected &&
+      state &&
+      state.status === 'PLAYING' &&
+      state.isMyTurn &&
+      state.turnPhase === 'PLAY' &&
+      state.canPass &&
+      pairableIds.size === 0 &&
+      !state.canActivateCoralReef &&
+      !state.canEndRound &&
+      !confirmEndAction
+  );
+
+  // Auto-end turn after a brief beat when Auto-End is enabled and no playable actions remain
+  useEffect(() => {
+    if (!shouldAutoEnd) {
+      setAutoEnding(false);
+      return;
+    }
+    setAutoEnding(true);
+    const timer = window.setTimeout(() => {
+      setAutoEnding(false);
+      socket.emit('player:endTurn', { action: 'PASS' }, (res: { ok: boolean; error?: string }) => {
+        if (!res?.ok && res?.error) {
+          setActionError(res.error);
+        }
+      });
+    }, AUTO_END_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setAutoEnding(false);
+    };
+  }, [shouldAutoEnd]);
+
   const handleTapCardInHand = (card: CardType) => {
     if (!state?.isMyTurn || state.turnPhase !== 'PLAY') return;
     setSelectedCardIds((prev) => {
@@ -429,7 +488,7 @@ export function PlayerHand() {
   const firstShellInHand = state.hand.find((c) => c.type === 'shell') ?? null;
 
   return (
-    <div className="min-h-[100dvh] ocean-felt flex flex-col justify-between pb-[96px]">
+    <div className="min-h-[100dvh] ocean-felt flex flex-col justify-between pb-[132px]">
       {/* Fixed/Sticky Top Status Bar */}
       <header className="sticky top-0 z-30 border-b border-white/15 bg-[#08203A]/95 backdrop-blur-md safe-top px-3.5 pb-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -1080,7 +1139,11 @@ export function PlayerHand() {
                       : 'Valid duo pair selected!'
                     : pairableIds.size > 0
                       ? 'Tap glowing cards to play a duo or trio'
-                      : 'No duo pairs in hand — end your turn'}
+                      : autoEnding
+                        ? state.extraTurnPending
+                          ? 'No playable cards — starting extra turn...'
+                          : 'No playable cards — auto-ending turn...'
+                        : 'No duo pairs in hand — end your turn'}
               </div>
               <div className="text-[11px] text-sky-200/75 mt-0.5">
                 Deck {state.deckCount} • A: {state.discardA?.label ?? 'Empty'} • B:{' '}
@@ -1204,7 +1267,45 @@ export function PlayerHand() {
       </main>
 
       {/* Fixed Bottom Action Bar */}
-      <footer className="fixed bottom-0 left-0 right-0 z-30 border-t border-white/15 bg-[#08203A]/95 backdrop-blur-md px-3 pt-2.5 safe-bottom">
+      <footer className="fixed bottom-0 left-0 right-0 z-30 border-t border-white/15 bg-[#08203A]/95 backdrop-blur-md px-3 pt-2 safe-bottom">
+        <div className="mx-auto mb-2 flex max-w-md items-center justify-between gap-2 px-0.5">
+          <span
+            className={`text-[11px] font-semibold truncate ${
+              autoEnding ? 'text-amber-200 animate-pulse-gentle' : 'text-sky-200/75'
+            }`}
+          >
+            {autoEnding
+              ? state.extraTurnPending
+                ? 'Starting extra turn...'
+                : 'Auto-ending turn...'
+              : 'Auto-end with no playable cards'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoEnd}
+            onClick={toggleAutoEnd}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider transition active:scale-95 ${
+              autoEnd
+                ? 'border-emerald-300/60 bg-emerald-400/20 text-emerald-100'
+                : 'border-white/20 bg-white/10 text-slate-300'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                autoEnd ? 'bg-emerald-400' : 'bg-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                  autoEnd ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            Auto-End
+          </button>
+        </div>
         <div className="mx-auto flex max-w-md items-center gap-2">
           <button
             type="button"
