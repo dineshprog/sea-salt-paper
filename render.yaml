@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: sea-salt-paper
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix server install --include=dev && npm --prefix client install --include=dev && npm run build
+    startCommand: npm run start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Optional: leave unset to auto-detect from the browser Origin header,
+      # or set to your assigned Render URL (without a trailing slash).
+      # - key: PUBLIC_URL
+      #   value: https://sea-salt-paper.onrender.com
