@@ -6,15 +6,21 @@ import { calculateScore, countMermaids, getTargetScore } from './scoring.js';
 import {
   ActionResult,
   Card,
+  DEFAULT_GAME_MODIFIERS,
   DuoKind,
   EventCard,
   EventId,
   EventRuleFlags,
+  GameModifiers,
   GameNotification,
+  MatchAward,
+  MatchReceipt,
+  MatchReceiptPlayer,
   PileId,
   PlayerRoundSummary,
   PrivatePlayerState,
   PublicGameState,
+  RoomScoreboardEntry,
   RoomStatus,
   RoundEndReason,
   RoundSummary,
@@ -51,12 +57,276 @@ export interface InternalPlayer {
   lastActionNotice: string | null;
 }
 
+interface MatchStatsTracker {
+  duosByPlayer: Record<string, number>;
+  stealsByPlayer: Record<string, number>;
+  timesStolenByPlayer: Record<string, number>;
+  jellyfishByPlayer: Record<string, number>;
+  roundsWonByPlayer: Record<string, number>;
+  lastChanceWinsByPlayer: Record<string, number>;
+  lastChanceLossesByPlayer: Record<string, number>;
+  biggestRoundByPlayer: Record<string, number>;
+  biggestRoundOverall: {
+    playerId: string;
+    name: string;
+    avatar: string;
+    avatarColor: string;
+    points: number;
+    roundNumber: number;
+  } | null;
+}
+
+function createEmptyMatchStats(): MatchStatsTracker {
+  return {
+    duosByPlayer: {},
+    stealsByPlayer: {},
+    timesStolenByPlayer: {},
+    jellyfishByPlayer: {},
+    roundsWonByPlayer: {},
+    lastChanceWinsByPlayer: {},
+    lastChanceLossesByPlayer: {},
+    biggestRoundByPlayer: {},
+    biggestRoundOverall: null,
+  };
+}
+
+function computeTargetScore(room: RoomState, playerCount: number): number {
+  return room.modifiers.turbo20 ? 20 : getTargetScore(Math.max(2, playerCount));
+}
+
+function ensureScoreboardEntry(room: RoomState, player: InternalPlayer): RoomScoreboardEntry {
+  const existing = room.scoreboard[player.id];
+  if (existing) {
+    existing.name = player.name;
+    existing.avatar = player.avatar;
+    existing.avatarColor = player.avatarColor;
+    existing.isBot = player.isBot;
+    return existing;
+  }
+  const entry: RoomScoreboardEntry = {
+    playerId: player.id,
+    name: player.name,
+    avatar: player.avatar,
+    avatarColor: player.avatarColor,
+    isBot: player.isBot,
+    gamesPlayed: 0,
+    gamesWon: 0,
+    roundsWon: 0,
+    totalPoints: 0,
+    stealsMade: 0,
+    lastChanceWon: 0,
+    lastChanceLost: 0,
+    mermaidWins: 0,
+  };
+  room.scoreboard[player.id] = entry;
+  return entry;
+}
+
+function getSortedScoreboard(room: RoomState): RoomScoreboardEntry[] {
+  return Object.values(room.scoreboard)
+    .map((e) => ({ ...e }))
+    .sort(
+      (a, b) =>
+        b.gamesWon - a.gamesWon ||
+        b.totalPoints - a.totalPoints ||
+        b.roundsWon - a.roundsWon ||
+        a.name.localeCompare(b.name)
+    );
+}
+
+function bumpStat(map: Record<string, number>, playerId: string, delta = 1): void {
+  map[playerId] = (map[playerId] ?? 0) + delta;
+}
+
+function describeActiveOptions(room: RoomState): string[] {
+  const tags: string[] = [];
+  if (room.extraSalt) tags.push('🧂 Extra Salt');
+  if (room.extraPepper) tags.push('🌶️ Extra Pepper');
+  if (room.modifiers.turbo20) tags.push('⚡ Turbo 20 pts');
+  if (room.modifiers.lowCall5) tags.push('🎯 Low Call 5 pts');
+  if (room.modifiers.doubleSharks) tags.push('🦈 Double Sharks');
+  if (room.modifiers.mermaidRush3) tags.push('🧜 3-Mermaid Win');
+  if (room.modifiers.extraStarfish) tags.push('⭐ Extra Starfish');
+  return tags;
+}
+
+function applyModifierPatch(room: RoomState, patch?: Partial<GameModifiers>): void {
+  if (!patch) return;
+  if (typeof patch.turbo20 === 'boolean') room.modifiers.turbo20 = patch.turbo20;
+  if (typeof patch.lowCall5 === 'boolean') room.modifiers.lowCall5 = patch.lowCall5;
+  if (typeof patch.doubleSharks === 'boolean') room.modifiers.doubleSharks = patch.doubleSharks;
+  if (typeof patch.mermaidRush3 === 'boolean') room.modifiers.mermaidRush3 = patch.mermaidRush3;
+  if (typeof patch.extraStarfish === 'boolean') room.modifiers.extraStarfish = patch.extraStarfish;
+}
+
+function buildMatchReceipt(
+  room: RoomState,
+  endReason: RoundEndReason,
+  winnerIds: string[]
+): MatchReceipt {
+  const winnerSet = new Set(winnerIds);
+  const stats = room.matchStats;
+
+  const sortedRaw = [...room.players].sort((a, b) => {
+    const aw = winnerSet.has(a.id) ? 1 : 0;
+    const bw = winnerSet.has(b.id) ? 1 : 0;
+    if (aw !== bw) return bw - aw;
+    return b.score - a.score || a.name.localeCompare(b.name);
+  });
+
+  const players: MatchReceiptPlayer[] = [];
+  sortedRaw.forEach((p, idx) => {
+    const isWinner = winnerSet.has(p.id);
+    const prev = players[idx - 1];
+    let rank = idx + 1;
+    if (prev) {
+      if (isWinner && prev.isWinner) {
+        rank = 1;
+      } else if (!isWinner && !prev.isWinner && p.score === prev.finalScore) {
+        rank = prev.rank;
+      }
+    }
+    players.push({
+      playerId: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      avatarColor: p.avatarColor,
+      isBot: p.isBot,
+      finalScore: p.score,
+      rank,
+      isWinner,
+      roundsWon: stats.roundsWonByPlayer[p.id] ?? 0,
+      duosPlayed: stats.duosByPlayer[p.id] ?? 0,
+      stealsMade: stats.stealsByPlayer[p.id] ?? 0,
+      lastChanceWon: stats.lastChanceWinsByPlayer[p.id] ?? 0,
+      lastChanceLost: stats.lastChanceLossesByPlayer[p.id] ?? 0,
+      biggestRound: stats.biggestRoundByPlayer[p.id] ?? 0,
+    });
+  });
+
+  const findLeader = (map: Record<string, number>, min = 1) => {
+    let best: InternalPlayer | null = null;
+    let bestVal = min - 1;
+    for (const p of room.players) {
+      const val = map[p.id] ?? 0;
+      if (val > bestVal) {
+        bestVal = val;
+        best = p;
+      }
+    }
+    return best && bestVal >= min ? { player: best, value: bestVal } : null;
+  };
+
+  const awards: MatchAward[] = [];
+  if (endReason === 'FOUR_MERMAIDS' && winnerIds[0]) {
+    const mWin = room.players.find((p) => p.id === winnerIds[0]);
+    if (mWin) {
+      const needed = getPlayerMermaidTarget(room, mWin);
+      awards.push({
+        id: 'mermaid_snipe',
+        emoji: '🧜',
+        title: 'Mermaid Snipe',
+        winnerName: mWin.name,
+        winnerAvatar: mWin.avatar,
+        winnerColor: mWin.avatarColor,
+        statLabel: `${needed} Mermaids!`,
+      });
+    }
+  }
+  const thief = findLeader(stats.stealsByPlayer, 1);
+  if (thief) {
+    awards.push({
+      id: 'biggest_thief',
+      emoji: '🦈',
+      title: 'Biggest Thief',
+      winnerName: thief.player.name,
+      winnerAvatar: thief.player.avatar,
+      winnerColor: thief.player.avatarColor,
+      statLabel: `${thief.value} steal${thief.value === 1 ? '' : 's'}`,
+    });
+  }
+  const clutch = findLeader(stats.lastChanceWinsByPlayer, 1);
+  if (clutch) {
+    awards.push({
+      id: 'clutch_caller',
+      emoji: '🎯',
+      title: 'Clutch Caller',
+      winnerName: clutch.player.name,
+      winnerAvatar: clutch.player.avatar,
+      winnerColor: clutch.player.avatarColor,
+      statLabel: `${clutch.value} LC win${clutch.value === 1 ? '' : 's'}`,
+    });
+  }
+  const duoMaster = findLeader(stats.duosByPlayer, 1);
+  if (duoMaster) {
+    awards.push({
+      id: 'duo_master',
+      emoji: '🦀',
+      title: 'Duo Master',
+      winnerName: duoMaster.player.name,
+      winnerAvatar: duoMaster.player.avatar,
+      winnerColor: duoMaster.player.avatarColor,
+      statLabel: `${duoMaster.value} duo${duoMaster.value === 1 ? '' : 's'}`,
+    });
+  }
+  if (stats.biggestRoundOverall && stats.biggestRoundOverall.points > 0) {
+    const br = stats.biggestRoundOverall;
+    awards.push({
+      id: 'biggest_round',
+      emoji: '🌊',
+      title: 'Big Wave Round',
+      winnerName: br.name,
+      winnerAvatar: br.avatar,
+      winnerColor: br.avatarColor,
+      statLabel: `+${br.points} pts (R${br.roundNumber})`,
+    });
+  }
+  const zapper = findLeader(stats.jellyfishByPlayer, 1);
+  if (zapper && awards.length < 5) {
+    awards.push({
+      id: 'jelly_zapper',
+      emoji: '🪼',
+      title: 'Jelly Zapper',
+      winnerName: zapper.player.name,
+      winnerAvatar: zapper.player.avatar,
+      winnerColor: zapper.player.avatarColor,
+      statLabel: `${zapper.value} sting${zapper.value === 1 ? '' : 's'}`,
+    });
+  }
+  const victim = findLeader(stats.timesStolenByPlayer, 2);
+  if (victim && awards.length < 5) {
+    awards.push({
+      id: 'shark_magnet',
+      emoji: '🧲',
+      title: 'Shark Magnet',
+      winnerName: victim.player.name,
+      winnerAvatar: victim.player.avatar,
+      winnerColor: victim.player.avatarColor,
+      statLabel: `Hit ${victim.value}×`,
+    });
+  }
+
+  return {
+    roomCode: room.roomCode,
+    completedAt: Date.now(),
+    targetScore: room.targetScore,
+    totalRounds: room.roundNumber,
+    endReason,
+    extraSalt: room.extraSalt,
+    extraPepper: room.extraPepper,
+    modifiers: { ...room.modifiers },
+    players,
+    awards: awards.slice(0, 5),
+  };
+}
+
 export interface RoomState {
   roomCode: string;
   joinBaseUrl: string;
   status: RoomStatus;
   extraSalt: boolean;
   extraPepper: boolean;
+  modifiers: GameModifiers;
   eventDeck: EventCard[];
   activeRoundEvent: EventCard | null;
   roundNumber: number;
@@ -76,6 +346,9 @@ export interface RoomState {
   lastChanceCallerId: string | null;
   lastChanceRemainingIds: string[];
   roundSummary: RoundSummary | null;
+  matchStats: MatchStatsTracker;
+  matchReceipt: MatchReceipt | null;
+  scoreboard: Record<string, RoomScoreboardEntry>;
   winnerIds: string[];
   notifications: GameNotification[];
   hostSocketId: string | null;
@@ -102,6 +375,7 @@ export function createRoom(roomCode: string, joinBaseUrl: string, hostSocketId: 
     status: 'LOBBY',
     extraSalt: false,
     extraPepper: false,
+    modifiers: { ...DEFAULT_GAME_MODIFIERS },
     eventDeck: [],
     activeRoundEvent: null,
     roundNumber: 0,
@@ -121,6 +395,9 @@ export function createRoom(roomCode: string, joinBaseUrl: string, hostSocketId: 
     lastChanceCallerId: null,
     lastChanceRemainingIds: [],
     roundSummary: null,
+    matchStats: createEmptyMatchStats(),
+    matchReceipt: null,
+    scoreboard: {},
     winnerIds: [],
     notifications: [],
     hostSocketId,
@@ -205,7 +482,8 @@ function getPlayerEventFlags(room: RoomState, player: InternalPlayer): EventRule
 }
 
 function getPlayerMinEndScore(room: RoomState, player: InternalPlayer): number {
-  return playerHasEvent(room, player, 'treasure_chest') ? 10 : 7;
+  const base = room.modifiers.lowCall5 ? 5 : 7;
+  return playerHasEvent(room, player, 'treasure_chest') ? base + 3 : base;
 }
 
 function canPlayerCallStop(room: RoomState, player: InternalPlayer): boolean {
@@ -213,6 +491,7 @@ function canPlayerCallStop(room: RoomState, player: InternalPlayer): boolean {
 }
 
 function getPlayerMermaidTarget(room: RoomState, player: InternalPlayer): number {
+  if (room.modifiers.mermaidRush3) return 3;
   return playerHasEvent(room, player, 'dance_of_mermaids') ? 3 : 4;
 }
 
@@ -317,7 +596,8 @@ export function joinOrReconnectPlayer(
     lastActionNotice: null,
   };
   room.players.push(player);
-  room.targetScore = getTargetScore(room.players.length);
+  ensureScoreboardEntry(room, player);
+  room.targetScore = computeTargetScore(room, room.players.length);
 
   const notification = makeNotification(room, `${player.avatar} ${player.name} joined the lobby!`, 'info');
   return { ok: true, player, reconnected: false, notification };
@@ -364,7 +644,8 @@ export function addBotPlayer(
     lastActionNotice: null,
   };
   room.players.push(bot);
-  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  ensureScoreboardEntry(room, bot);
+  room.targetScore = computeTargetScore(room, Math.max(2, room.players.length));
   const notification = makeNotification(room, `${bot.avatar} ${bot.name} joined the table!`, 'info');
   const greeting = maybeCreateBanter(bot, 'join', true);
   return { ok: true, player: bot, notification, banter: greeting ? [greeting] : undefined };
@@ -383,7 +664,7 @@ export function removeBotPlayer(
     return { ok: false, error: 'Player seat not found.' };
   }
   const [removed] = room.players.splice(idx, 1);
-  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  room.targetScore = computeTargetScore(room, Math.max(2, room.players.length));
   const notification = makeNotification(room, `${removed.avatar} ${removed.name} left the table.`, 'info');
   return { ok: true, notification };
 }
@@ -405,52 +686,73 @@ export function startGame(room: RoomState): ActionResult {
   if (room.players.length < 2 || room.players.length > 4) {
     return { ok: false, error: 'Need 2 to 4 players to start the game.' };
   }
-  room.targetScore = getTargetScore(room.players.length);
+  room.targetScore = computeTargetScore(room, room.players.length);
   room.roundNumber = 0;
   room.winnerIds = [];
+  room.matchStats = createEmptyMatchStats();
+  room.matchReceipt = null;
   for (const p of room.players) {
     p.score = 0;
     p.lastActionNotice = null;
+    ensureScoreboardEntry(room, p);
   }
   return startNextRound(room);
 }
 
 export function setRoomOptions(
   room: RoomState,
-  options: { extraSalt?: boolean; extraPepper?: boolean }
+  options: { extraSalt?: boolean; extraPepper?: boolean; modifiers?: Partial<GameModifiers> }
 ): ActionResult {
   room.lastActivityAt = Date.now();
-  if (typeof options.extraSalt === 'boolean' || typeof options.extraPepper === 'boolean') {
+  const hasChange =
+    typeof options.extraSalt === 'boolean' ||
+    typeof options.extraPepper === 'boolean' ||
+    Boolean(options.modifiers && Object.keys(options.modifiers).length > 0);
+  if (hasChange) {
     if (room.status !== 'LOBBY') {
-      return { ok: false, error: 'Start a New Game or return to Lobby to change expansions.' };
+      return { ok: false, error: 'Start a New Game or return to Lobby to change rules or expansions.' };
     }
     if (typeof options.extraSalt === 'boolean') room.extraSalt = options.extraSalt;
     if (typeof options.extraPepper === 'boolean') room.extraPepper = options.extraPepper;
+    applyModifierPatch(room, options.modifiers);
+    room.targetScore = computeTargetScore(room, Math.max(2, room.players.length));
   }
-  const tags: string[] = [];
-  if (room.extraSalt) tags.push('🧂 Extra Salt (66 cards)');
-  if (room.extraPepper) tags.push('🌶️ Extra Pepper (12 Events)');
+  const tags = describeActiveOptions(room);
   return {
     ok: true,
     notification: makeNotification(
       room,
-      tags.length > 0 ? `Expansions: ${tags.join(' + ')}` : 'Base game deck selected (58 cards).',
+      tags.length > 0 ? `Rules: ${tags.join(' • ')}` : 'Classic base rules selected (58 cards).',
       'info'
     ),
+  };
+}
+
+export function resetRoomScoreboard(room: RoomState): ActionResult {
+  room.lastActivityAt = Date.now();
+  room.scoreboard = {};
+  for (const p of room.players) {
+    ensureScoreboardEntry(room, p);
+  }
+  return {
+    ok: true,
+    notification: makeNotification(room, 'Room scoreboard reset to zero.', 'info'),
   };
 }
 
 export function returnToLobby(
   room: RoomState,
   extraSalt?: boolean,
-  extraPepper?: boolean
+  extraPepper?: boolean,
+  modifiers?: Partial<GameModifiers>
 ): ActionResult {
   room.lastActivityAt = Date.now();
   if (typeof extraSalt === 'boolean') room.extraSalt = extraSalt;
   if (typeof extraPepper === 'boolean') room.extraPepper = extraPepper;
+  applyModifierPatch(room, modifiers);
   room.status = 'LOBBY';
   room.roundNumber = 0;
-  room.targetScore = getTargetScore(Math.max(2, room.players.length));
+  room.targetScore = computeTargetScore(room, Math.max(2, room.players.length));
   room.deck = [];
   room.discardA = [];
   room.discardB = [];
@@ -466,6 +768,8 @@ export function returnToLobby(
   room.lastChanceCallerId = null;
   room.lastChanceRemainingIds = [];
   room.roundSummary = null;
+  room.matchStats = createEmptyMatchStats();
+  room.matchReceipt = null;
   room.winnerIds = [];
   for (const p of room.players) {
     p.score = 0;
@@ -478,14 +782,12 @@ export function returnToLobby(
     p.coralShieldCard = null;
     p.lastActionNotice = null;
   }
-  const exp: string[] = [];
-  if (room.extraSalt) exp.push('Extra Salt');
-  if (room.extraPepper) exp.push('Extra Pepper');
+  const tags = describeActiveOptions(room);
   return {
     ok: true,
     notification: makeNotification(
       room,
-      `Returned to lobby • ${exp.length > 0 ? exp.join(' + ') : 'Base Game'}.`,
+      `Returned to lobby • ${tags.length > 0 ? tags.join(' • ') : 'Base Game'}.`,
       'info'
     ),
   };
@@ -494,7 +796,8 @@ export function returnToLobby(
 export function restartGame(
   room: RoomState,
   extraSalt?: boolean,
-  extraPepper?: boolean
+  extraPepper?: boolean,
+  modifiers?: Partial<GameModifiers>
 ): ActionResult {
   room.lastActivityAt = Date.now();
   if (room.players.length < 2 || room.players.length > 4) {
@@ -502,13 +805,16 @@ export function restartGame(
   }
   if (typeof extraSalt === 'boolean') room.extraSalt = extraSalt;
   if (typeof extraPepper === 'boolean') room.extraPepper = extraPepper;
+  applyModifierPatch(room, modifiers);
   room.status = 'LOBBY';
-  room.targetScore = getTargetScore(room.players.length);
+  room.targetScore = computeTargetScore(room, room.players.length);
   room.roundNumber = 0;
   room.eventDeck = [];
   room.activeRoundEvent = null;
   room.winnerIds = [];
   room.roundSummary = null;
+  room.matchStats = createEmptyMatchStats();
+  room.matchReceipt = null;
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
   room.pendingLobsterChoices = [];
@@ -518,6 +824,7 @@ export function restartGame(
     p.personalEvent = null;
     p.coralShieldCard = null;
     p.lastActionNotice = null;
+    ensureScoreboardEntry(room, p);
   }
   return startNextRound(room);
 }
@@ -532,7 +839,15 @@ export function startNextRound(room: RoomState, customDeck?: Card[]): ActionResu
   }
 
   room.roundNumber += 1;
-  room.deck = customDeck ? [...customDeck] : shuffleDeck(createDeck({ extraSalt: room.extraSalt }));
+  room.deck = customDeck
+    ? [...customDeck]
+    : shuffleDeck(
+        createDeck({
+          extraSalt: room.extraSalt,
+          doubleSharks: room.modifiers.doubleSharks,
+          extraStarfish: room.modifiers.extraStarfish,
+        })
+      );
   room.discardA = [];
   room.discardB = [];
 
@@ -735,6 +1050,77 @@ function finalizeRound(
   }
 
   room.winnerIds = winnerIds;
+
+  // Update per-match stats & persistent room scoreboard
+  const roundTopPts = Math.max(...summaries.map((s) => s.roundPointsEarned), 0);
+  const roundWinnerIds = new Set<string>();
+  if (endReason === 'FOUR_MERMAIDS' && callerId) {
+    roundWinnerIds.add(callerId);
+  } else if (endReason === 'LAST_CHANCE' && callerId && callerWon) {
+    roundWinnerIds.add(callerId);
+  } else if (endReason !== 'DECK_EMPTY' && roundTopPts > 0) {
+    for (const s of summaries) {
+      if (s.roundPointsEarned === roundTopPts && (endReason !== 'LAST_CHANCE' || s.playerId !== callerId || callerWon)) {
+        roundWinnerIds.add(s.playerId);
+      }
+    }
+  }
+
+  for (const s of summaries) {
+    const p = room.players.find((pl) => pl.id === s.playerId);
+    if (!p) continue;
+    const entry = ensureScoreboardEntry(room, p);
+    entry.totalPoints += s.roundPointsEarned;
+
+    if (roundWinnerIds.has(p.id)) {
+      entry.roundsWon += 1;
+      bumpStat(room.matchStats.roundsWonByPlayer, p.id);
+    }
+    if (s.roundPointsEarned > (room.matchStats.biggestRoundByPlayer[p.id] ?? 0)) {
+      room.matchStats.biggestRoundByPlayer[p.id] = s.roundPointsEarned;
+    }
+    if (
+      s.roundPointsEarned > 0 &&
+      (!room.matchStats.biggestRoundOverall ||
+        s.roundPointsEarned > room.matchStats.biggestRoundOverall.points)
+    ) {
+      room.matchStats.biggestRoundOverall = {
+        playerId: p.id,
+        name: p.name,
+        avatar: p.avatar,
+        avatarColor: p.avatarColor,
+        points: s.roundPointsEarned,
+        roundNumber: room.roundNumber,
+      };
+    }
+  }
+
+  if (endReason === 'LAST_CHANCE' && caller) {
+    const entry = ensureScoreboardEntry(room, caller);
+    if (callerWon) {
+      entry.lastChanceWon += 1;
+      bumpStat(room.matchStats.lastChanceWinsByPlayer, caller.id);
+    } else {
+      entry.lastChanceLost += 1;
+      bumpStat(room.matchStats.lastChanceLossesByPlayer, caller.id);
+    }
+  }
+  if (endReason === 'FOUR_MERMAIDS' && caller) {
+    const entry = ensureScoreboardEntry(room, caller);
+    entry.mermaidWins += 1;
+  }
+
+  if (room.status === 'GAME_END') {
+    for (const p of room.players) {
+      const entry = ensureScoreboardEntry(room, p);
+      entry.gamesPlayed += 1;
+      if (winnerIds.includes(p.id)) {
+        entry.gamesWon += 1;
+      }
+    }
+    room.matchReceipt = buildMatchReceipt(room, endReason, winnerIds);
+  }
+
   room.roundSummary = {
     roundNumber: room.roundNumber,
     endReason,
@@ -799,16 +1185,18 @@ function buildOutcomeSoundEvents(room: RoomState, delayMs = 0): SoundEvent[] {
     );
   }
 
+  const isGameEnd = room.status === 'GAME_END';
   const hostGetsWinner =
-    room.status === 'GAME_END' ||
+    isGameEnd ||
     summary.endReason !== 'LAST_CHANCE' ||
     Boolean(summary.callerWon);
-  events.push({ target: 'host', sound: hostGetsWinner ? 'winner' : 'loser', delayMs: d });
+  const winSound = isGameEnd ? 'trumpet_win' : 'winner';
+  events.push({ target: 'host', sound: hostGetsWinner ? winSound : 'loser', delayMs: d });
 
   for (const p of room.players) {
     events.push({
       target: p.id,
-      sound: winnerIds.has(p.id) ? 'winner' : 'loser',
+      sound: winnerIds.has(p.id) ? winSound : 'loser',
       delayMs: d,
     });
   }
@@ -1050,6 +1438,7 @@ export function playDuo(
       isTrio: true,
       points: 3,
     });
+    bumpStat(room.matchStats.duosByPlayer, player.id);
     player.lastActionNotice = '⭐ Starfish Trio played! Worth +3 points (duo effect cancelled).';
     const trioLine = maybeCreateBanter(player, 'starfish_trio');
     return {
@@ -1077,6 +1466,7 @@ export function playDuo(
     kind,
     points: 1,
   });
+  bumpStat(room.matchStats.duosByPlayer, player.id);
 
   // Extra Pepper: Water Rodeo — Swimmer+Swimmer swaps 1 card with opponent
   if (kind === 'rodeo_swimmer') {
@@ -1141,6 +1531,7 @@ export function playDuo(
   }
 
   if (kind === 'jellyfish_swimmer') {
+    bumpStat(room.matchStats.jellyfishByPlayer, player.id);
     let affected = 0;
     for (const p of room.players) {
       if (p.id !== player.id && p.id !== room.lastChanceCallerId) {
@@ -1441,6 +1832,9 @@ export function resolveWaterRodeoSwimmer(
   const [taken] = target.hand.splice(takeIdx, 1);
   player.hand.push(taken);
   target.hand.push(given);
+  bumpStat(room.matchStats.stealsByPlayer, player.id);
+  bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  ensureScoreboardEntry(room, player).stealsMade += 1;
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
 
@@ -1495,6 +1889,9 @@ export function resolveWaterRodeoShark(
   }
   const [stolenDuo] = target.playedDuos.splice(dIdx, 1);
   player.playedDuos.push(stolenDuo);
+  bumpStat(room.matchStats.stealsByPlayer, player.id);
+  bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  ensureScoreboardEntry(room, player).stealsMade += 1;
 
   player.lastActionNotice = `🤠 Stole ${target.name}'s played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
   target.lastActionNotice = `🤠 ${player.name} stole your played ${stolenDuo.isTrio ? 'Trio' : 'Duo'}!`;
@@ -1678,6 +2075,9 @@ export function resolveSharkSwimmer(
 
   const [stolen] = target.hand.splice(stealIdx, 1);
   player.hand.push(stolen);
+  bumpStat(room.matchStats.stealsByPlayer, player.id);
+  bumpStat(room.matchStats.timesStolenByPlayer, target.id);
+  ensureScoreboardEntry(room, player).stealsMade += 1;
   room.pendingStealTargetId = null;
   room.pendingStealSlots = [];
 
@@ -1936,6 +2336,7 @@ export function getPublicGameState(room: RoomState): PublicGameState {
     status: room.status,
     extraSalt: room.extraSalt,
     extraPepper: room.extraPepper,
+    modifiers: { ...room.modifiers },
     activeRoundEvent: room.activeRoundEvent,
     eventDeckCount: room.eventDeck.length,
     roundNumber: room.roundNumber,
@@ -1967,6 +2368,8 @@ export function getPublicGameState(room: RoomState): PublicGameState {
     lastChanceCallerId: room.lastChanceCallerId,
     lastChanceRemainingIds: [...room.lastChanceRemainingIds],
     roundSummary: room.roundSummary,
+    matchReceipt: room.matchReceipt,
+    scoreboard: getSortedScoreboard(room),
     winnerIds: [...room.winnerIds],
     notifications: [...room.notifications],
   };
@@ -2001,6 +2404,7 @@ export function getPrivatePlayerState(room: RoomState, playerId: string): Privat
     status: room.status,
     extraSalt: room.extraSalt,
     extraPepper: room.extraPepper,
+    modifiers: { ...room.modifiers },
     activeRoundEvent: room.activeRoundEvent,
     personalEvent: player.personalEvent,
     hasCoralShield: player.coralShieldCard !== null,
@@ -2035,6 +2439,8 @@ export function getPrivatePlayerState(room: RoomState, playerId: string): Privat
     lastChanceCallerId: room.lastChanceCallerId,
     lastChanceCallerName: lastChanceCaller?.name ?? null,
     roundSummary: room.roundSummary,
+    matchReceipt: room.matchReceipt,
+    scoreboard: getSortedScoreboard(room),
     winnerIds: [...room.winnerIds],
     playersSummary: room.players.map((p) => ({
       id: p.id,

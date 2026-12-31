@@ -81,6 +81,78 @@ export interface EventCard {
   summary: string;
 }
 
+export interface GameModifiers {
+  turbo20: boolean;
+  lowCall5: boolean;
+  doubleSharks: boolean;
+  mermaidRush3: boolean;
+  extraStarfish: boolean;
+}
+
+export const DEFAULT_GAME_MODIFIERS: GameModifiers = {
+  turbo20: false,
+  lowCall5: false,
+  doubleSharks: false,
+  mermaidRush3: false,
+  extraStarfish: false,
+};
+
+export interface RoomScoreboardEntry {
+  playerId: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+  isBot: boolean;
+  gamesPlayed: number;
+  gamesWon: number;
+  roundsWon: number;
+  totalPoints: number;
+  stealsMade: number;
+  lastChanceWon: number;
+  lastChanceLost: number;
+  mermaidWins: number;
+}
+
+export interface MatchAward {
+  id: string;
+  emoji: string;
+  title: string;
+  winnerName: string;
+  winnerAvatar: string;
+  winnerColor: string;
+  statLabel: string;
+}
+
+export interface MatchReceiptPlayer {
+  playerId: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+  isBot: boolean;
+  finalScore: number;
+  rank: number;
+  isWinner: boolean;
+  roundsWon: number;
+  duosPlayed: number;
+  stealsMade: number;
+  lastChanceWon: number;
+  lastChanceLost: number;
+  biggestRound: number;
+}
+
+export interface MatchReceipt {
+  roomCode: string;
+  completedAt: number;
+  targetScore: number;
+  totalRounds: number;
+  endReason: RoundEndReason;
+  extraSalt: boolean;
+  extraPepper: boolean;
+  modifiers: GameModifiers;
+  players: MatchReceiptPlayer[];
+  awards: MatchAward[];
+}
+
 export type SoundKind =
   | 'card_draw_deck'
   | 'card_keep'
@@ -97,6 +169,7 @@ export type SoundKind =
   | 'stop_call'
   | 'last_chance'
   | 'winner'
+  | 'trumpet_win'
   | 'loser';
 
 export interface Card {
@@ -220,6 +293,7 @@ export interface PublicGameState {
   status: RoomStatus;
   extraSalt: boolean;
   extraPepper: boolean;
+  modifiers: GameModifiers;
   activeRoundEvent: EventCard | null;
   eventDeckCount: number;
   roundNumber: number;
@@ -236,6 +310,8 @@ export interface PublicGameState {
   lastChanceCallerId: string | null;
   lastChanceRemainingIds: string[];
   roundSummary: RoundSummary | null;
+  matchReceipt: MatchReceipt | null;
+  scoreboard: RoomScoreboardEntry[];
   winnerIds: string[];
   notifications: GameNotification[];
 }
@@ -263,6 +339,7 @@ export interface PrivatePlayerState {
   status: RoomStatus;
   extraSalt: boolean;
   extraPepper: boolean;
+  modifiers: GameModifiers;
   activeRoundEvent: EventCard | null;
   personalEvent: EventCard | null;
   hasCoralShield: boolean;
@@ -301,6 +378,8 @@ export interface PrivatePlayerState {
   lastChanceCallerId: string | null;
   lastChanceCallerName: string | null;
   roundSummary: RoundSummary | null;
+  matchReceipt: MatchReceipt | null;
+  scoreboard: RoomScoreboardEntry[];
   winnerIds: string[];
   playersSummary: {
     id: string;

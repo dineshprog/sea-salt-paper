@@ -30,6 +30,7 @@ import {
   resolveSharkSwimmer,
   resolveWaterRodeoShark,
   resolveWaterRodeoSwimmer,
+  resetRoomScoreboard,
   restartGame,
   returnToLobby,
   selectCrabPile,
@@ -39,7 +40,19 @@ import {
   startNextRound,
 } from './gameEngine.js';
 import { attachSplendorSocket } from './splendorSocket.js';
-import { BanterMessage, PileId, SoundEvent } from './types.js';
+import { BanterMessage, GameModifiers, PileId, SoundEvent } from './types.js';
+
+const DRAMATIC_SOUNDS = new Set([
+  'shark_alert',
+  'steal_success',
+  'steal_victim',
+  'jellyfish_zap',
+  'last_chance',
+  'stop_call',
+  'winner',
+  'trumpet_win',
+  'loser',
+]);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -269,17 +282,6 @@ function scheduleAiIfNeeded(room: RoomState, delayMs?: number) {
     const active = liveRoom.players[liveRoom.currentTurnIndex];
     if (!active || !active.isBot) return;
 
-const DRAMATIC_SOUNDS = new Set([
-  'shark_alert',
-  'steal_success',
-  'steal_victim',
-  'jellyfish_zap',
-  'last_chance',
-  'stop_call',
-  'winner',
-  'loser',
-]);
-
     const result = runSingleAiStep(liveRoom);
     if (!result || !result.ok) return;
     const hasDramaticSound = Boolean(
@@ -433,7 +435,37 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
-  socket.on('host:setOptions', (payload: { extraSalt?: boolean; extraPepper?: boolean }, ack?: AckFn) => {
+  socket.on(
+    'host:setOptions',
+    (
+      payload: { extraSalt?: boolean; extraPepper?: boolean; modifiers?: Partial<GameModifiers> },
+      ack?: AckFn
+    ) => {
+      const meta = socketMeta.get(socket.id);
+      if (!meta || meta.role !== 'host') {
+        ack?.({ ok: false, error: 'Not a host socket.' });
+        return;
+      }
+      const room = rooms.get(meta.roomCode);
+      if (!room) {
+        ack?.({ ok: false, error: 'Room not found.' });
+        return;
+      }
+      const result = setRoomOptions(room, {
+        extraSalt: payload?.extraSalt,
+        extraPepper: payload?.extraPepper,
+        modifiers: payload?.modifiers,
+      });
+      if (!result.ok) {
+        ack?.({ ok: false, error: result.error });
+        return;
+      }
+      emitRoomSync(room, result.notification);
+      ack?.({ ok: true });
+    }
+  );
+
+  socket.on('host:resetScoreboard', (ack?: AckFn) => {
     const meta = socketMeta.get(socket.id);
     if (!meta || meta.role !== 'host') {
       ack?.({ ok: false, error: 'Not a host socket.' });
@@ -444,14 +476,7 @@ io.on('connection', (socket) => {
       ack?.({ ok: false, error: 'Room not found.' });
       return;
     }
-    const result = setRoomOptions(room, {
-      extraSalt: payload?.extraSalt,
-      extraPepper: payload?.extraPepper,
-    });
-    if (!result.ok) {
-      ack?.({ ok: false, error: result.error });
-      return;
-    }
+    const result = resetRoomScoreboard(room);
     emitRoomSync(room, result.notification);
     ack?.({ ok: true });
   });
@@ -499,7 +524,14 @@ io.on('connection', (socket) => {
   socket.on(
     'host:restartGame',
     (
-      payload: { extraSalt?: boolean; extraPepper?: boolean; returnToLobby?: boolean } | undefined,
+      payload:
+        | {
+            extraSalt?: boolean;
+            extraPepper?: boolean;
+            modifiers?: Partial<GameModifiers>;
+            returnToLobby?: boolean;
+          }
+        | undefined,
       ack?: AckFn
     ) => {
       const meta = socketMeta.get(socket.id);
@@ -514,8 +546,8 @@ io.on('connection', (socket) => {
       }
       clearAiTimer(room.roomCode);
       const result = payload?.returnToLobby
-        ? returnToLobby(room, payload?.extraSalt, payload?.extraPepper)
-        : restartGame(room, payload?.extraSalt, payload?.extraPepper);
+        ? returnToLobby(room, payload?.extraSalt, payload?.extraPepper, payload?.modifiers)
+        : restartGame(room, payload?.extraSalt, payload?.extraPepper, payload?.modifiers);
       if (!result.ok) {
         ack?.({ ok: false, error: result.error });
         return;

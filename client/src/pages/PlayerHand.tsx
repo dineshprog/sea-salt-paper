@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { socket } from '../socket';
 import { bindAudioUnlock, isSoundMuted, playSound, setSoundMuted } from '../sound';
+import { getActiveModifiers } from '../modifiers';
 import {
   BanterMessage,
   Card as CardType,
@@ -29,6 +30,7 @@ import {
   canPlayAsStarfishTrio,
 } from '../types';
 import { Card, CardBack } from '../components/Card';
+import { RoomScoreboardModal } from '../components/RoomScoreboardModal';
 import { ScoreModal } from '../components/ScoreModal';
 
 function storageKey(code: string) {
@@ -55,6 +57,7 @@ export function PlayerHand() {
   const [swapGiveCardId, setSwapGiveCardId] = useState<string | null>(null);
   const [confirmEndAction, setConfirmEndAction] = useState<'STOP' | 'LAST_CHANCE' | null>(null);
   const [showScoreSheet, setShowScoreSheet] = useState(false);
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
   const [latestBanter, setLatestBanter] = useState<BanterMessage | null>(null);
   const [muted, setMuted] = useState(() => isSoundMuted());
   const [autoEnd, setAutoEnd] = useState<boolean>(() => {
@@ -403,6 +406,8 @@ export function PlayerHand() {
     );
   }
 
+  const lobbyActiveMods = getActiveModifiers(state.modifiers);
+
   // LOBBY WAITING SCREEN
   if (state.status === 'LOBBY') {
     return (
@@ -416,19 +421,27 @@ export function PlayerHand() {
           </div>
           <h1 className="mt-4 font-display text-3xl font-bold text-white">{state.name}</h1>
           <p className="mt-1 text-sm font-semibold text-emerald-300">
-            Joined Room {state.roomCode} • Ready!
+            Joined Room {state.roomCode} • Target {state.targetScore} pts
           </p>
           <div className="mt-2 flex flex-wrap justify-center gap-1.5">
             {state.extraSalt && (
               <span className="inline-flex rounded-full bg-amber-400/20 px-2.5 py-1 text-[11px] font-black uppercase tracking-wider text-amber-200 ring-1 ring-amber-300/40">
-                Extra Salt (66)
+                Extra Salt
               </span>
             )}
             {state.extraPepper && (
               <span className="inline-flex rounded-full bg-rose-500/25 px-2.5 py-1 text-[11px] font-black uppercase tracking-wider text-rose-200 ring-1 ring-rose-300/40">
-                Extra Pepper (12 Events)
+                Extra Pepper
               </span>
             )}
+            {lobbyActiveMods.map((mod) => (
+              <span
+                key={mod.key}
+                className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-black uppercase tracking-wider ring-1 ${mod.pillClass}`}
+              >
+                {mod.emoji} {mod.shortLabel}
+              </span>
+            ))}
           </div>
 
           <div className="mt-5 rounded-2xl border border-white/15 bg-slate-950/35 p-4 text-left">
@@ -463,7 +476,23 @@ export function PlayerHand() {
           <p className="mt-5 text-sm text-sky-100/80">
             Look up at the Host screen — waiting for the host to start the game!
           </p>
+          {state.scoreboard.some((e) => e.gamesPlayed > 0 || e.totalPoints > 0) && (
+            <button
+              type="button"
+              onClick={() => setScoreboardOpen(true)}
+              className="mt-4 inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl border border-amber-300/35 bg-amber-400/15 px-4 py-2 text-xs font-bold text-amber-200"
+            >
+              View Room Scoreboard
+            </button>
+          )}
         </div>
+        <RoomScoreboardModal
+          open={scoreboardOpen}
+          onClose={() => setScoreboardOpen(false)}
+          roomCode={state.roomCode}
+          entries={state.scoreboard}
+          isHost={false}
+        />
       </main>
     );
   }
@@ -506,6 +535,18 @@ export function PlayerHand() {
               <div className="text-[11px] font-semibold text-sky-200/85">
                 Total {state.totalScore}/{state.targetScore} • R{state.roundNumber}
               </div>
+              {lobbyActiveMods.length > 0 && (
+                <div className="mt-0.5 flex flex-wrap gap-1">
+                  {lobbyActiveMods.map((mod) => (
+                    <span
+                      key={mod.key}
+                      className={`rounded px-1 py-0.5 text-[9px] font-black uppercase ring-1 ${mod.pillClass}`}
+                    >
+                      {mod.emoji} {mod.shortLabel}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1492,12 +1533,24 @@ export function PlayerHand() {
 
       {/* Round / Game Summary */}
       <ScoreModal
-        open={state.status === 'ROUND_END' || state.status === 'GAME_END'}
+        open={(state.status === 'ROUND_END' || state.status === 'GAME_END') && !scoreboardOpen}
         isGameEnd={state.status === 'GAME_END'}
         summary={state.roundSummary}
+        matchReceipt={state.matchReceipt}
         targetScore={state.targetScore}
         extraSalt={state.extraSalt}
         extraPepper={state.extraPepper}
+        modifiers={state.modifiers}
+        isHost={false}
+        onOpenScoreboard={() => setScoreboardOpen(true)}
+      />
+
+      {/* Room Leaderboard Modal */}
+      <RoomScoreboardModal
+        open={scoreboardOpen}
+        onClose={() => setScoreboardOpen(false)}
+        roomCode={state.roomCode}
+        entries={state.scoreboard}
         isHost={false}
       />
     </div>

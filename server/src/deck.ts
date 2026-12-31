@@ -186,23 +186,60 @@ const EXTRA_SALT_SPEC: DeckEntry[] = [
   },
 ];
 
-export function createDeck(options?: { extraSalt?: boolean }): Card[] {
-  const entries = options?.extraSalt ? [...DECK_SPEC, ...EXTRA_SALT_SPEC] : DECK_SPEC;
+const DOUBLE_SHARKS_SPEC: DeckEntry[] = [
+  {
+    type: 'swimmer',
+    category: 'duo',
+    label: 'Swimmer',
+    colors: ['Dark Blue', 'Light Blue', 'Yellow', 'Black', 'Light Orange'],
+  },
+  {
+    type: 'shark',
+    category: 'duo',
+    label: 'Shark',
+    colors: ['Dark Blue', 'Light Blue', 'Black', 'Light Green', 'Purple'],
+  },
+];
+
+const EXTRA_STARFISH_SPEC: DeckEntry[] = [
+  {
+    type: 'starfish',
+    category: 'special',
+    label: 'Starfish',
+    colors: ['Yellow', 'Light Blue'],
+    expansion: 'extra_salt',
+  },
+];
+
+export interface CreateDeckOptions {
+  extraSalt?: boolean;
+  doubleSharks?: boolean;
+  extraStarfish?: boolean;
+}
+
+export function createDeck(options?: CreateDeckOptions): Card[] {
   const cards: Card[] = [];
-  for (const entry of entries) {
-    entry.colors.forEach((color, idx) => {
-      const slug = color.toLowerCase().replace(/\s+/g, '_');
-      cards.push({
-        id: `${entry.type}-${slug}-${idx + 1}`,
-        type: entry.type,
-        category: entry.category,
-        color,
-        hex: COLOR_HEX[color],
-        label: entry.label,
-        ...(entry.expansion ? { expansion: entry.expansion } : {}),
+  const pushEntries = (entries: DeckEntry[], idSuffix = '') => {
+    for (const entry of entries) {
+      entry.colors.forEach((color, idx) => {
+        const slug = color.toLowerCase().replace(/\s+/g, '_');
+        cards.push({
+          id: `${entry.type}-${slug}${idSuffix}-${idx + 1}`,
+          type: entry.type,
+          category: entry.category,
+          color,
+          hex: COLOR_HEX[color],
+          label: entry.label,
+          ...(entry.expansion ? { expansion: entry.expansion } : {}),
+        });
       });
-    });
-  }
+    }
+  };
+
+  pushEntries(DECK_SPEC);
+  if (options?.extraSalt) pushEntries(EXTRA_SALT_SPEC);
+  if (options?.doubleSharks) pushEntries(DOUBLE_SHARKS_SPEC, '-bonus');
+  if (options?.extraStarfish) pushEntries(EXTRA_STARFISH_SPEC, '-bonus');
   return cards;
 }
 

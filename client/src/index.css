@@ -167,3 +167,108 @@ dialog[open] {
 .safe-bottom {
   padding-bottom: max(0.7rem, env(safe-area-inset-bottom, 0px));
 }
+
+/* Responsive Room Scoreboard table (sticky headers + stacked cards under 560px) */
+.scoreboard-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 65dvh);
+  container-type: inline-size;
+}
+
+.scoreboard-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.scoreboard-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.scoreboard-table tbody th.scoreboard-player-cell {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: #0d2b49;
+}
+
+.scoreboard-table tbody tr:hover th.scoreboard-player-cell {
+  background: #123659;
+}
+
+@container (width < 560px) {
+  .scoreboard-table,
+  .scoreboard-table thead,
+  .scoreboard-table tbody,
+  .scoreboard-table tr,
+  .scoreboard-table th,
+  .scoreboard-table td {
+    display: block;
+  }
+
+  .scoreboard-table thead {
+    display: none;
+  }
+
+  .scoreboard-table tbody tr {
+    margin: 0.65rem;
+    border-radius: 0.9rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  .scoreboard-table tbody th.scoreboard-player-cell {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    padding: 0.65rem 0.85rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .scoreboard-table tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.4rem 0.85rem;
+    text-align: right;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .scoreboard-table tbody td:last-child {
+    border-bottom: 0;
+  }
+
+  .scoreboard-table tbody td::before {
+    content: attr(data-label);
+    font-size: 0.7rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: rgba(186, 230, 253, 0.82);
+  }
+}
+
+/* Match receipt paper perforation accent */
+.receipt-card::before,
+.receipt-card::after {
+  content: '';
+  display: block;
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  height: 6px;
+  background-image: radial-gradient(circle, transparent 3px, #fefdf8 3.5px);
+  background-size: 12px 6px;
+}
+
+.receipt-card::before {
+  top: -5px;
+}
+
+.receipt-card::after {
+  bottom: -5px;
+  transform: rotate(180deg);
+}

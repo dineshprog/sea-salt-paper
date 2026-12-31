@@ -1,19 +1,24 @@
 import { useEffect, useRef } from 'react';
-import { Trophy, Sparkles, Waves, Play, RotateCcw } from 'lucide-react';
-import { RoundSummary } from '../types';
+import { Trophy, Sparkles, Waves, Play, RotateCcw, ListOrdered } from 'lucide-react';
+import { getActiveModifiers } from '../modifiers';
+import { GameModifiers, MatchReceipt as MatchReceiptData, RoundSummary } from '../types';
 import { Card } from './Card';
+import { MatchReceipt } from './MatchReceipt';
 
 interface ScoreModalProps {
   open: boolean;
   isGameEnd: boolean;
   summary: RoundSummary | null;
+  matchReceipt?: MatchReceiptData | null;
   targetScore: number;
   extraSalt?: boolean;
   extraPepper?: boolean;
+  modifiers?: GameModifiers;
   isHost: boolean;
   error?: string | null;
   onNextRound?: () => void;
   onOpenNewGame?: () => void;
+  onOpenScoreboard?: () => void;
   onClose?: () => void;
 }
 
@@ -28,13 +33,16 @@ export function ScoreModal({
   open,
   isGameEnd,
   summary,
+  matchReceipt,
   targetScore,
   extraSalt = false,
   extraPepper = false,
+  modifiers,
   isHost,
   error,
   onNextRound,
   onOpenNewGame,
+  onOpenScoreboard,
   onClose,
 }: ScoreModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -53,6 +61,11 @@ export function ScoreModal({
 
   const sortedPlayers = [...summary.players].sort((a, b) => b.newTotal - a.newTotal);
   const winners = sortedPlayers.filter((p) => summary.winnerIds.includes(p.playerId));
+  const activeMods = getActiveModifiers(modifiers);
+  const endReasonLabel =
+    summary.endReason === 'FOUR_MERMAIDS' && modifiers?.mermaidRush3
+      ? '3 MERMAIDS — Instant Win!'
+      : END_REASON_LABEL[summary.endReason];
 
   return (
     <dialog
@@ -71,7 +84,7 @@ export function ScoreModal({
         {/* Header */}
         <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-white/15 pb-4">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/20 px-3 py-1 text-xs font-bold uppercase tracking-wider text-sky-200">
+            <div className="inline-flex flex-wrap items-center gap-1.5 rounded-full bg-sky-500/20 px-3 py-1 text-xs font-bold uppercase tracking-wider text-sky-200">
               {isGameEnd ? <Trophy className="h-3.5 w-3.5 text-amber-300" /> : <Waves className="h-3.5 w-3.5" />}
               Round {summary.roundNumber} • Target {targetScore} pts
               {extraSalt && (
@@ -84,6 +97,14 @@ export function ScoreModal({
                   Extra Pepper
                 </span>
               )}
+              {activeMods.map((mod) => (
+                <span
+                  key={mod.key}
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ring-1 ${mod.pillClass}`}
+                >
+                  {mod.emoji} {mod.shortLabel}
+                </span>
+              ))}
             </div>
             <h1 id="score-modal-title" className="mt-2 font-display text-3xl sm:text-4xl font-bold text-white">
               {isGameEnd
@@ -92,9 +113,9 @@ export function ScoreModal({
                   : 'Game Over!'
                 : `Round ${summary.roundNumber} Results`}
             </h1>
-            <p className="mt-1 flex items-center gap-2 text-sm sm:text-base font-medium text-amber-200">
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-sm sm:text-base font-medium text-amber-200">
               <Sparkles className="h-4 w-4 shrink-0" />
-              {END_REASON_LABEL[summary.endReason]}
+              {endReasonLabel}
               {summary.callerName && summary.endReason === 'LAST_CHANCE' && (
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
@@ -109,40 +130,48 @@ export function ScoreModal({
             </p>
           </div>
 
-          {isHost && (onNextRound || onOpenNewGame) && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              {onOpenNewGame && (
-                <button
-                  type="button"
-                  onClick={onOpenNewGame}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-white/25 bg-white/10 px-4 py-3 font-display text-base font-bold text-white transition hover:bg-white/20 active:scale-95"
-                >
-                  <Sparkles className="h-4 w-4 text-amber-300" />
-                  New Game
-                </button>
-              )}
-              {onNextRound && (
-                <button
-                  type="button"
-                  onClick={onNextRound}
-                  autoFocus
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-6 py-3 font-display text-lg font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-95"
-                >
-                  {isGameEnd ? (
-                    <>
-                      <RotateCcw className="h-5 w-5" />
-                      Play Again
-                    </>
-                  ) : (
-                    <>
-                      <Play className="h-5 w-5" />
-                      Start Round {summary.roundNumber + 1}
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenScoreboard && (
+              <button
+                type="button"
+                onClick={onOpenScoreboard}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-sky-300/35 bg-sky-500/15 px-4 py-3 font-display text-base font-bold text-sky-100 transition hover:bg-sky-500/25 active:scale-95"
+              >
+                <ListOrdered className="h-4 w-4 text-amber-300" />
+                Scoreboard
+              </button>
+            )}
+            {isHost && onOpenNewGame && (
+              <button
+                type="button"
+                onClick={onOpenNewGame}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-white/25 bg-white/10 px-4 py-3 font-display text-base font-bold text-white transition hover:bg-white/20 active:scale-95"
+              >
+                <Sparkles className="h-4 w-4 text-amber-300" />
+                New Game
+              </button>
+            )}
+            {isHost && onNextRound && (
+              <button
+                type="button"
+                onClick={onNextRound}
+                autoFocus
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-orange-400 px-6 py-3 font-display text-lg font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-95"
+              >
+                {isGameEnd ? (
+                  <>
+                    <RotateCcw className="h-5 w-5" />
+                    Play Again
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-5 w-5" />
+                    Start Round {summary.roundNumber + 1}
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </header>
 
         {summary.eventOutcome && (
@@ -157,8 +186,15 @@ export function ScoreModal({
           </div>
         )}
 
+        {isGameEnd && matchReceipt && <MatchReceipt receipt={matchReceipt} />}
+
         {/* Player Breakdowns */}
-        <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {isGameEnd && (
+          <h2 className="mt-6 font-display text-lg font-bold text-sky-200">
+            Final Round Breakdown (Round {summary.roundNumber})
+          </h2>
+        )}
+        <div className={`${isGameEnd ? 'mt-3' : 'mt-5'} grid grid-cols-1 gap-4 lg:grid-cols-2`}>
           {sortedPlayers.map((p) => {
             const isWinner = summary.winnerIds.includes(p.playerId);
             const b = p.breakdown;

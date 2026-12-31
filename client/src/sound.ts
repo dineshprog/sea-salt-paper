@@ -124,6 +124,59 @@ function playTone(
   osc.stop(startTime + duration + 0.02);
 }
 
+function playTrumpetNote(
+  ctx: AudioContext,
+  startTime: number,
+  duration: number,
+  freq: number,
+  volume: number,
+  vibrato = false
+) {
+  const osc1 = ctx.createOscillator();
+  const osc2 = ctx.createOscillator();
+  const filter = ctx.createBiquadFilter();
+  const gain = ctx.createGain();
+
+  osc1.type = 'sawtooth';
+  osc2.type = 'triangle';
+  osc1.frequency.setValueAtTime(freq, startTime);
+  osc2.frequency.setValueAtTime(freq * 1.004, startTime); // subtle brass ensemble warmth
+
+  if (vibrato && duration > 0.35) {
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    lfo.frequency.value = 5.6;
+    lfoGain.gain.value = freq * 0.008;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc1.frequency);
+    lfoGain.connect(osc2.frequency);
+    lfo.start(startTime + 0.16);
+    lfo.stop(startTime + duration + 0.05);
+  }
+
+  // Signature brass lip-attack filter sweep: warm -> bright flare -> warm sustain
+  filter.type = 'lowpass';
+  filter.Q.setValueAtTime(2.3, startTime);
+  filter.frequency.setValueAtTime(freq * 2.0, startTime);
+  filter.frequency.linearRampToValueAtTime(Math.min(7200, freq * 6.5), startTime + 0.038);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(400, freq * 3.8), startTime + duration);
+
+  gain.gain.setValueAtTime(0.001, startTime);
+  gain.gain.linearRampToValueAtTime(volume, startTime + 0.022);
+  gain.gain.setValueAtTime(volume * 0.88, startTime + Math.max(0.05, duration - 0.1));
+  gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration + 0.04);
+
+  osc1.connect(filter);
+  osc2.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc1.start(startTime);
+  osc2.start(startTime);
+  osc1.stop(startTime + duration + 0.06);
+  osc2.stop(startTime + duration + 0.06);
+}
+
 export function playBubbleConfirm(): void {
   const ctx = getAudioContext();
   if (!ctx) return;
@@ -253,7 +306,7 @@ export function playSound(kind: SoundKind): void {
       return;
 
     case 'winner':
-      // Bright triumphant victory fanfare (C major arpeggio + brass finish)
+      // Bright round-win fanfare (C major arpeggio)
       playTone(ctx, now + 0.0, 0.13, 523.3, 523.3, 'triangle', 0.16); // C5
       playTone(ctx, now + 0.11, 0.13, 659.3, 659.3, 'triangle', 0.16); // E5
       playTone(ctx, now + 0.22, 0.13, 784, 784, 'triangle', 0.17); // G5
@@ -261,6 +314,22 @@ export function playSound(kind: SoundKind): void {
       playTone(ctx, now + 0.34, 0.52, 784, 784, 'sine', 0.12); // G5 harmony
       playTone(ctx, now + 0.34, 0.52, 659.3, 659.3, 'sine', 0.11); // E5 harmony
       playTone(ctx, now + 0.46, 0.38, 1318.5, 1318.5, 'sine', 0.09); // E6 sparkle
+      return;
+
+    case 'trumpet_win':
+      // Royal brass trumpet victory fanfare for match completion!
+      // Ta-ta-ta-TAAA, ta-TAAAAAA!
+      playTrumpetNote(ctx, now + 0.0, 0.11, 523.25, 0.15); // C5
+      playTrumpetNote(ctx, now + 0.12, 0.11, 659.25, 0.15); // E5
+      playTrumpetNote(ctx, now + 0.24, 0.11, 783.99, 0.16); // G5
+      playTrumpetNote(ctx, now + 0.36, 0.24, 1046.5, 0.19); // C6 accent
+      playTrumpetNote(ctx, now + 0.64, 0.11, 783.99, 0.16); // G5 pickup
+      // Full triumphant brass chord on final sustained note
+      playTrumpetNote(ctx, now + 0.77, 1.05, 1046.5, 0.2, true); // C6 lead
+      playTrumpetNote(ctx, now + 0.77, 1.02, 783.99, 0.12, true); // G5 fifth
+      playTrumpetNote(ctx, now + 0.77, 1.0, 659.25, 0.1, true); // E5 third
+      playTrumpetNote(ctx, now + 0.77, 0.98, 261.63, 0.11); // C4 bass punch
+      playTone(ctx, now + 0.92, 0.65, 1567.98, 1567.98, 'sine', 0.06); // G6 shimmer
       return;
 
     case 'loser':

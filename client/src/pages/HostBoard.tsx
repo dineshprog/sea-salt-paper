@@ -14,19 +14,30 @@ import {
   QrCode,
   RotateCcw,
   Sparkles,
+  Trophy,
   Users,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { socket } from '../socket';
 import { bindAudioUnlock, isSoundMuted, playSound, setSoundMuted } from '../sound';
-import { BanterMessage, GameNotification, PublicGameState, PublicPlayer, SoundKind } from '../types';
+import { getActiveModifiers, getExpectedDeckSize, SPICY_MODIFIERS } from '../modifiers';
+import {
+  BanterMessage,
+  GameModifiers,
+  GameNotification,
+  PublicGameState,
+  PublicPlayer,
+  SoundKind,
+} from '../types';
 import { Card, CardBack } from '../components/Card';
 import { NewGameModal } from '../components/NewGameModal';
 import { QRJoinModal } from '../components/QRJoinModal';
+import { RoomScoreboardModal } from '../components/RoomScoreboardModal';
 import { ScoreModal } from '../components/ScoreModal';
 
 function PlayerZone({
@@ -236,6 +247,7 @@ export function HostBoard() {
   const [copied, setCopied] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [newGameOpen, setNewGameOpen] = useState(false);
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
   const [activeToast, setActiveToast] = useState<GameNotification | null>(null);
   const [banterByPlayer, setBanterByPlayer] = useState<Record<string, BanterMessage>>({});
   const [muted, setMuted] = useState(() => isSoundMuted());
@@ -338,9 +350,19 @@ export function HostBoard() {
     });
   };
 
-  const handleToggleOptions = (patch: { extraSalt?: boolean; extraPepper?: boolean }) => {
+  const handleToggleOptions = (patch: {
+    extraSalt?: boolean;
+    extraPepper?: boolean;
+    modifiers?: Partial<GameModifiers>;
+  }) => {
     socket.emit('host:setOptions', patch, (res: { ok: boolean; error?: string }) => {
-      if (!res?.ok) setError(res?.error ?? 'Failed to update expansion option.');
+      if (!res?.ok) setError(res?.error ?? 'Failed to update room option.');
+    });
+  };
+
+  const handleResetScoreboard = () => {
+    socket.emit('host:resetScoreboard', (res: { ok: boolean; error?: string }) => {
+      if (!res?.ok) setError(res?.error ?? 'Failed to reset scoreboard.');
     });
   };
 
@@ -359,6 +381,7 @@ export function HostBoard() {
   const handleStartNewGame = (opts: {
     extraSalt: boolean;
     extraPepper: boolean;
+    modifiers: GameModifiers;
     returnToLobby: boolean;
   }) => {
     socket.emit('host:restartGame', opts, (res: { ok: boolean; error?: string }) => {
@@ -383,6 +406,9 @@ export function HostBoard() {
 
   const currentPlayer = state.players.find((p) => p.id === state.currentTurnPlayerId) ?? null;
   const lastChanceCaller = state.players.find((p) => p.id === state.lastChanceCallerId) ?? null;
+  const activeMods = getActiveModifiers(state.modifiers);
+  const expectedDeckSize = getExpectedDeckSize(state.extraSalt, state.modifiers);
+  const loggedWins = state.scoreboard.reduce((sum, e) => sum + e.gamesWon, 0);
 
   // LOBBY VIEW
   if (state.status === 'LOBBY') {
@@ -401,18 +427,33 @@ export function HostBoard() {
             Sea Salt <span className="text-amber-300">&amp;</span>{' '}
             <span className="text-sky-300">Paper</span>
           </div>
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/40 px-3 py-1.5 text-xs font-bold">
-            {connected ? (
-              <>
-                <Wifi className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="text-emerald-200">Live</span>
-              </>
-            ) : (
-              <>
-                <WifiOff className="h-3.5 w-3.5 text-rose-400" />
-                <span className="text-rose-200">Reconnecting</span>
-              </>
-            )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setScoreboardOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-amber-300/35 bg-amber-400/15 px-3.5 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-400/25"
+            >
+              <Trophy className="h-4 w-4" />
+              <span className="hidden sm:inline">Scoreboard</span>
+              {loggedWins > 0 && (
+                <span className="rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
+                  {loggedWins}
+                </span>
+              )}
+            </button>
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/40 px-3 py-1.5 text-xs font-bold">
+              {connected ? (
+                <>
+                  <Wifi className="h-3.5 w-3.5 text-emerald-400" />
+                  <span className="text-emerald-200">Live</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5 text-rose-400" />
+                  <span className="text-rose-200">Reconnecting</span>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
@@ -558,12 +599,13 @@ export function HostBoard() {
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-sky-200/80">
-                      {state.extraSalt ? '66-card deck' : 'Base 58 cards'} • New creatures
+                      {expectedDeckSize}-card deck • {state.extraSalt ? 'Expansion ON' : 'Base cards'}
                     </p>
                   </div>
                   <span className="relative inline-flex shrink-0 items-center">
                     <input
                       type="checkbox"
+                      role="switch"
                       checked={state.extraSalt}
                       onChange={(e) => handleToggleOptions({ extraSalt: e.target.checked })}
                       className="peer sr-only"
@@ -591,6 +633,7 @@ export function HostBoard() {
                   <span className="relative inline-flex shrink-0 items-center">
                     <input
                       type="checkbox"
+                      role="switch"
                       checked={state.extraPepper}
                       onChange={(e) => handleToggleOptions({ extraPepper: e.target.checked })}
                       className="peer sr-only"
@@ -599,6 +642,61 @@ export function HostBoard() {
                     <span className="pointer-events-none absolute left-1 top-1 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
                   </span>
                 </label>
+              </div>
+            </div>
+
+            {/* Spicy Modifiers */}
+            <div className="rounded-2xl border border-amber-300/25 bg-white/5 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-display text-sm font-bold uppercase tracking-wider text-amber-200">
+                  <Zap className="h-4 w-4" />
+                  Spicy Modifiers
+                </div>
+                <span className="text-[11px] font-semibold text-sky-200/75">
+                  {expectedDeckSize} cards • First to {state.targetScore}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {SPICY_MODIFIERS.map((mod) => {
+                  const enabled = state.modifiers[mod.key];
+                  return (
+                    <label
+                      key={mod.key}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 cursor-pointer transition ${
+                        enabled
+                          ? 'border-white/30 bg-white/10'
+                          : 'border-white/10 bg-slate-950/30 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-white flex-wrap">
+                          <span aria-hidden="true">{mod.emoji}</span>
+                          <span>{mod.label}</span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] leading-snug text-sky-200/75">
+                          {mod.description}
+                        </p>
+                      </div>
+                      <span className="relative inline-flex shrink-0 items-center">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={enabled}
+                          onChange={(e) =>
+                            handleToggleOptions({ modifiers: { [mod.key]: e.target.checked } })
+                          }
+                          className="peer sr-only"
+                        />
+                        <span
+                          className={`h-5 w-9 rounded-full bg-slate-700 transition-colors peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-sky-300 ${
+                            enabled ? mod.activeTrackClass : ''
+                          }`}
+                        />
+                        <span className="pointer-events-none absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
 
@@ -619,6 +717,15 @@ export function HostBoard() {
             </button>
           </section>
         </div>
+
+        <RoomScoreboardModal
+          open={scoreboardOpen}
+          onClose={() => setScoreboardOpen(false)}
+          roomCode={state.roomCode}
+          entries={state.scoreboard}
+          isHost={true}
+          onReset={handleResetScoreboard}
+        />
       </main>
     );
   }
@@ -650,6 +757,14 @@ export function HostBoard() {
               Extra Pepper
             </span>
           )}
+          {activeMods.map((mod) => (
+            <span
+              key={mod.key}
+              className={`rounded-xl px-2.5 py-1 text-xs font-black uppercase tracking-wider ring-1 ${mod.pillClass}`}
+            >
+              {mod.emoji} {mod.shortLabel}
+            </span>
+          ))}
         </div>
 
         {/* Active Turn Banner */}
@@ -677,8 +792,17 @@ export function HostBoard() {
           ) : null}
         </div>
 
-        {/* Room Code / QR / Sound / New Game buttons */}
+        {/* Room Code / QR / Scoreboard / Sound / New Game buttons */}
         <div className="order-2 sm:order-3 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setScoreboardOpen(true)}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border border-sky-300/35 bg-sky-500/15 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/25"
+            aria-label="Open room scoreboard"
+          >
+            <Trophy className="h-4 w-4 text-amber-300" />
+            <span className="hidden sm:inline">Board</span>
+          </button>
           <button
             type="button"
             onClick={() => setNewGameOpen(true)}
@@ -909,16 +1033,19 @@ export function HostBoard() {
 
       {/* Round / Game Score Breakdown Modal */}
       <ScoreModal
-        open={(state.status === 'ROUND_END' || state.status === 'GAME_END') && !newGameOpen}
+        open={(state.status === 'ROUND_END' || state.status === 'GAME_END') && !newGameOpen && !scoreboardOpen}
         isGameEnd={state.status === 'GAME_END'}
         summary={state.roundSummary}
+        matchReceipt={state.matchReceipt}
         targetScore={state.targetScore}
         extraSalt={state.extraSalt}
         extraPepper={state.extraPepper}
+        modifiers={state.modifiers}
         isHost={true}
         error={error}
         onNextRound={handleNextRound}
         onOpenNewGame={() => setNewGameOpen(true)}
+        onOpenScoreboard={() => setScoreboardOpen(true)}
       />
 
       {/* Mid-game Restart / New Game + Expansion Modal */}
@@ -927,9 +1054,20 @@ export function HostBoard() {
         onClose={() => setNewGameOpen(false)}
         currentExtraSalt={state.extraSalt}
         currentExtraPepper={state.extraPepper}
+        currentModifiers={state.modifiers}
         playerCount={state.players.length}
         error={error}
         onStartNewGame={handleStartNewGame}
+      />
+
+      {/* Room Leaderboard Modal */}
+      <RoomScoreboardModal
+        open={scoreboardOpen}
+        onClose={() => setScoreboardOpen(false)}
+        roomCode={state.roomCode}
+        entries={state.scoreboard}
+        isHost={true}
+        onReset={handleResetScoreboard}
       />
     </main>
   );
